@@ -64,8 +64,8 @@ func (b *Bot) ChannelName(ctx context.Context, id string) (string, error) {
 type Message struct {
 	Channel  string
 	ThreadTS string
-	As       string // display name, e.g. "CM Business Analyst"
-	Icon     string // emoji, e.g. ":clipboard:"
+	As       string // role display name, e.g. "CM Business Analyst"; "" = the app's own name
+	Icon     string // emoji override; "" = the app's icon
 	Text     string
 	Blocks   []slack.Block
 }
@@ -199,6 +199,6 @@ func (b *Bot) Errorf(ctx context.Context, channel, format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
 	log.Print(msg)
 	if channel != "" {
-		_, _ = b.Post(ctx, Message{Channel: channel, As: "Factory", Icon: ":rotating_light:", Text: msg})
+		_, _ = b.Post(ctx, Message{Channel: channel, Text: ":rotating_light: " + msg})
 	}
 }

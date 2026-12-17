@@ -301,7 +301,7 @@ func (c *Coordinator) stepBA(ctx context.Context, r *Request, text string) error
 	}
 	c.setStage(ctx, r, "approval")
 	text = fmt.Sprintf("*Requirements ready* (<%s|full text on the issue>)\n\n%s\n\nApprove to start the spec and build, or request changes.", commentURL, out.Message)
-	_, err = c.slack.Post(ctx, slackbot.Message{Channel: r.Channel, ThreadTS: r.ThreadTS, As: c.as(r, RoleBA), Icon: roleIcon[RoleBA],
+	_, err = c.slack.Post(ctx, slackbot.Message{Channel: r.Channel, ThreadTS: r.ThreadTS, As: c.as(r, RoleBA),
 		Text: text, Blocks: slackbot.GateBlocks(text, actApprove, actChanges, r.Key())})
 	return err
 }
@@ -600,19 +600,16 @@ func (c *Coordinator) setStage(ctx context.Context, r *Request, stage string) {
 	}
 }
 
+// as is the display name for a role's posts. "" posts as the app itself (its name and icon).
 func (c *Coordinator) as(r *Request, role string) string {
 	if role == "" {
-		return strings.TrimSpace(r.App.RolePrefix + " Factory")
+		return ""
 	}
 	return strings.TrimSpace(r.App.RolePrefix + " " + roleDisplay[role])
 }
 
 func (c *Coordinator) say(ctx context.Context, r *Request, role, text string) {
-	icon := ":factory:"
-	if role != "" {
-		icon = roleIcon[role]
-	}
-	if _, err := c.slack.Post(ctx, slackbot.Message{Channel: r.Channel, ThreadTS: r.ThreadTS, As: c.as(r, role), Icon: icon, Text: text}); err != nil {
+	if _, err := c.slack.Post(ctx, slackbot.Message{Channel: r.Channel, ThreadTS: r.ThreadTS, As: c.as(r, role), Text: text}); err != nil {
 		log.Printf("slack post: %v", err)
 	}
 }
