@@ -1,0 +1,11 @@
+# Publishes suite %i's ledger (deploy/ledger-publish.sh). Started by its timer.
+# deploy/install.sh adds a drop-in with the suite's Linux user.
+[Unit]
+Description=Software factory ledger publish (%i)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/software-factory/%i.ledger.env
+
+[Service]
+Type=oneshot
+ExecStart=/opt/software-factory/deploy/ledger-publish.sh %i
