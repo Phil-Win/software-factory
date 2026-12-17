@@ -1,5 +1,5 @@
 # Collectibles suite. No secrets here: Slack tokens come from the host's env file and GitHub
-# access is the host's `gh` login (machine user fgl-cm-engineer).
+# access is the host's `gh` login (machine user fgl-collectlabs-engineer).
 suite: collectibles
 owners:
   - U0CUEHA3ECQ            # Phil in the Collectibles workspace: the only one who can start requests and pass gates
@@ -26,14 +26,14 @@ apps:
     repos:
       - name: fg-collect-core
         upstream: FG-CollectShop/fg-collect-core
-        fork: fgl-cm-engineer/fg-collect-core
+        fork: fgl-collectlabs-engineer/fg-collect-core
         checks:
           - test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
           - go vet ./...
           - go test ./...
       - name: fg-collect-admin
         upstream: FG-CollectShop/fg-collect-admin
-        fork: fgl-cm-engineer/fg-collect-admin
+        fork: fgl-collectlabs-engineer/fg-collect-admin
         checks:
           - npm ci --no-audit --no-fund
           - npx tsc -b --noEmit

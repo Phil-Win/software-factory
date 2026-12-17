@@ -102,7 +102,7 @@ in Slack ("CM Business Analyst"), via `chat:write.customize` on one Slack app.
 
 ## Access (main copy, CT 138)
 
-- GitHub: machine user `fgl-cm-engineer`, read-only upstream, pushes to its forks (the same
+- GitHub: machine user `fgl-collectlabs-engineer`, read-only upstream, pushes to its forks (the same
   setup the Discord bot uses). Phil merges.
 - No access to prod hosts or prod data. Deploys follow Phil's merge. Migrations are Phil's.
 - Claude: Phil's subscription login on the host. Make sure `ANTHROPIC_API_KEY` is not set, or
