@@ -3,9 +3,9 @@ package factory
 import "testing"
 
 func TestMarkerRoundTrip(t *testing.T) {
-	body := "Do the thing\n\n" + Marker("C0CTL1GKGKC", "1734400000.123456", "do-the-thing", "2026-12-17")
+	body := "Do the thing\n\n" + Marker("C0123456789", "1734400000.123456", "do-the-thing", "2026-12-17")
 	ch, th, slug, date, ok := ParseMarker(body)
-	if !ok || ch != "C0CTL1GKGKC" || th != "1734400000.123456" || slug != "do-the-thing" || date != "2026-12-17" {
+	if !ok || ch != "C0123456789" || th != "1734400000.123456" || slug != "do-the-thing" || date != "2026-12-17" {
 		t.Fatalf("%v %s %s %s %s", ok, ch, th, slug, date)
 	}
 	if _, _, _, _, ok := ParseMarker("no marker"); ok {

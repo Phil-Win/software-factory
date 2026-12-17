@@ -12,7 +12,7 @@ _Drafted 2026-12-17. Replaces phase 2 of fg-collect-infra's docs/discord-bots.md
 Phil (Slack thread in the app's channel)
   │
   ▼
-Coordinator service (one per trust zone, e.g. CT 138)
+Coordinator service (one per suite copy, on its factory container)
   │  keeps each request's stage, starts each role as a headless Claude Code run,
   │  posts updates under the role's name, caps review rounds, escalates to Phil
   ▼
@@ -100,10 +100,10 @@ in Slack ("CM Business Analyst"), via `chat:write.customize` on one Slack app.
 | E2E tester | Requirements, spec | Acceptance tests (Playwright for UIs, Go tests for APIs) | Edit tests, run them |
 | Security / architect / UI (phase 2) | The diff, spec | Review notes, required fixes | Read-only |
 
-## Access (main copy, CT 138)
+## Access (per copy)
 
-- GitHub: machine user `fgl-collectlabs-engineer`, read-only upstream, pushes to its forks (the same
-  setup the Discord bot uses). Phil merges.
+- GitHub: the suite's machine user, read-only upstream (Triage for issue labels), pushes to its
+  forks. Phil merges.
 - No access to prod hosts or prod data. Deploys follow Phil's merge. Migrations are Phil's.
 - Claude: Phil's subscription login on the host. Make sure `ANTHROPIC_API_KEY` is not set, or
   runs bill the API instead.

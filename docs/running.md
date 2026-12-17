@@ -1,7 +1,7 @@
 # Running the factory
 
-One copy per suite, as a systemd service on its host. The Collectibles suite runs on CT 138
-(`cm-engineer`, 192.168.86.230) as `software-factory@collectibles`.
+One copy per suite, as a systemd service on its host: `software-factory@<suite>`. Each suite keeps
+its own config, rules and host details in its own private repo; this page is the generic part.
 
 ## How a request flows
 
@@ -28,35 +28,46 @@ guidance, then `retry`.
 
 Work products go in the PR: `docs/changes/<date>-<slug>/requirements.md`, `spec.md`, `tests.md`.
 
-## Install or update (from agent1)
+## Install or update
+
+From a checkout of this repo, on a machine that can SSH to the host (with sudo):
 
 ```bash
-cd ~/code/software-factory && git pull && deploy/install.sh   # builds, copies to CT 138
-ssh cm-engineer 'sudo systemctl restart software-factory@collectibles'
+git pull && deploy/install.sh <ssh-host> <linux-user> <suite>
+ssh <ssh-host> 'sudo systemctl restart software-factory@<suite>'
 ```
 
-First install only, on CT 138 (Phil): write the Slack tokens, then enable the service.
+`install.sh` builds the binary, installs `/opt/software-factory` and the systemd unit, and adds a
+drop-in that runs `<suite>` as `<linux-user>` (the factory refuses to run as root).
+
+The suite's private files go in `/etc/software-factory/` (directory mode 750, group `<linux-user>`):
+
+| File | What | Who writes it |
+| --- | --- | --- |
+| `<suite>.yaml` | Suite config ([example](../suites/example.yaml)) | Copied from the suite's private repo |
+| `<suite>.rules.md` (or whatever `rules_file` names) | Rules every role follows ([example](../suites/example.rules.md)) | Same |
+| `<suite>.env` | `SLACK_APP_TOKEN=xapp-…` and `SLACK_BOT_TOKEN=xoxb-…`, mode 640 | The owner, by hand |
+
+First start:
 
 ```bash
-sudo install -m 640 -o root -g cm-engineer /dev/null /etc/software-factory/collectibles.env
-sudo nano /etc/software-factory/collectibles.env
-#   SLACK_APP_TOKEN=xapp-...
-#   SLACK_BOT_TOKEN=xoxb-...
-sudo -u cm-engineer bash -c 'cd /opt/software-factory && set -a && . /etc/software-factory/collectibles.env && ./factory -config suites/collectibles.yaml -roles roles -check'
-sudo systemctl enable --now software-factory@collectibles
+sudo -u <linux-user> bash -c 'cd /opt/software-factory && set -a && . /etc/software-factory/<suite>.env && ./factory -config /etc/software-factory/<suite>.yaml -roles roles -check'
+sudo systemctl enable --now software-factory@<suite>
 ```
 
 `-check` verifies the tokens, that each channel ID matches its name (and the app is in it), and
-creates the `factory:*` labels (the machine user needs the **Triage** role), then exits.
+that the `factory:*` labels exist on each issue repo (it creates missing ones if it can; the
+machine user has Triage, which can apply labels but not create them, so on a new repo someone
+with write access runs it once or creates them), then exits.
 
 ## Operating
 
-| Task | Command (on CT 138) |
+| Task | Command (on the host) |
 | --- | --- |
-| Status / logs | `systemctl status software-factory@collectibles`, `journalctl -u software-factory@collectibles -f` |
-| Restart | `sudo systemctl restart software-factory@collectibles` (open requests are recovered from their issues; a build that was running is marked blocked, reply `retry`) |
-| Run log | `sqlite3 ~cm-engineer/factory-data/factory.db 'select role, step, output_tokens, cost_usd from runs order by id desc limit 20'` |
-| Request worktrees | `~cm-engineer/factory-data/work/<app>-<issue>/` |
+| Status / logs | `systemctl status software-factory@<suite>`, `journalctl -u software-factory@<suite> -f` |
+| Restart | `sudo systemctl restart software-factory@<suite>` (open requests are recovered from their issues; a build that was running is marked blocked, reply `retry`) |
+| Run log | `sqlite3 ~<linux-user>/factory-data/factory.db 'select role, step, output_tokens, cost_usd from runs order by id desc limit 20'` |
+| Request worktrees | `~<linux-user>/factory-data/work/<app>-<issue>/` |
 
 Starts, stops and errors also go to `#factory-log`.
 

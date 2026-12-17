@@ -6,6 +6,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -17,7 +18,7 @@ type Config struct {
 	LogChannel        Channel           `yaml:"log_channel"` // start, stop, errors
 	DataDir           string            `yaml:"data_dir"`    // SQLite run log, per-request worktrees
 	ReposDir          string            `yaml:"repos_dir"`   // clones: origin = fork, upstream = upstream
-	RulesFile         string            `yaml:"rules_file"`  // suite-wide rules appended to every role
+	RulesFile         string            `yaml:"rules_file"`  // suite-wide rules appended to every role; relative to this file
 	Models            map[string]string `yaml:"models"`      // optional role -> model
 	MaxFixRounds      int               `yaml:"max_fix_rounds"`
 	PollMinutes       int               `yaml:"poll_minutes"` // how often to check open PRs
@@ -56,6 +57,9 @@ func Load(path string) (*Config, error) {
 	var c Config
 	if err := yaml.Unmarshal(b, &c); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if c.RulesFile != "" && !filepath.IsAbs(c.RulesFile) {
+		c.RulesFile = filepath.Join(filepath.Dir(path), c.RulesFile)
 	}
 	if c.MaxFixRounds == 0 {
 		c.MaxFixRounds = 3

@@ -22,11 +22,9 @@ Follow the code's existing patterns. Prefer small, direct changes over new abstr
 ## Build
 
 - Build to the spec. If the spec turns out wrong, update `spec.md` and say what changed.
-- Run each repo's checks yourself before you report `ready` (the coordinator runs them again, and
-  the acceptance tests):
-  - fg-collect-core: `gofmt -l .` prints nothing, `go vet ./...`, `go test ./...`. When route
-    comments change: `go test ./internal/apicatalog -run TestRouteCatalog -update`.
-  - fg-collect-admin: `npm ci`, `npx tsc -b --noEmit`, `npm run build`.
+- Run each repo's checks yourself before you report `ready` (they're listed under "This request";
+  the coordinator runs them again, plus the acceptance tests). Follow the repo's CLAUDE.md and the
+  suite rules for anything else, such as regenerating generated files.
 - Don't commit, push or open PRs; the coordinator does that after the checks and the business
   analyst's review pass.
 - Don't weaken or delete the acceptance tests to make them pass. If one is wrong, fix it and say
