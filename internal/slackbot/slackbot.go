@@ -154,7 +154,10 @@ func (b *Bot) Run(ctx context.Context, h Handler) error {
 				b.sm.Ack(*ev.Request)
 				if e, ok := ev.Data.(slackevents.EventsAPIEvent); ok {
 					b.dispatch(e, h)
+				} else {
+					log.Printf("slack: events_api with unexpected data %T", ev.Data)
 				}
+			case socketmode.EventTypeHello, socketmode.EventTypeConnecting:
 			case socketmode.EventTypeInteractive:
 				b.sm.Ack(*ev.Request)
 				if cb, ok := ev.Data.(slack.InteractionCallback); ok && cb.Type == slack.InteractionTypeBlockActions {
@@ -176,21 +179,26 @@ func (b *Bot) Run(ctx context.Context, h Handler) error {
 
 func (b *Bot) dispatch(e slackevents.EventsAPIEvent, h Handler) {
 	if e.Type != slackevents.CallbackEvent {
+		log.Printf("slack: ignoring outer event %s", e.Type)
 		return
 	}
 	switch ev := e.InnerEvent.Data.(type) {
 	case *slackevents.AppMentionEvent:
+		log.Printf("slack: app_mention channel=%s user=%s ts=%s thread=%s", ev.Channel, ev.User, ev.TimeStamp, ev.ThreadTimeStamp)
 		// Thread mentions also arrive as message events; handle those there.
 		if ev.ThreadTimeStamp == "" && ev.User != b.selfID && b.once("msg:"+ev.Channel+ev.TimeStamp) {
 			h.NewRequest(ev.Channel, ev.User, ev.TimeStamp, StripMentions(ev.Text))
 		}
 	case *slackevents.MessageEvent:
+		log.Printf("slack: message channel=%s user=%s subtype=%q bot=%t ts=%s thread=%s", ev.Channel, ev.User, ev.SubType, ev.BotID != "", ev.TimeStamp, ev.ThreadTimeStamp)
 		if ev.SubType != "" || ev.BotID != "" || ev.User == "" || ev.User == b.selfID {
 			return
 		}
 		if ev.ThreadTimeStamp != "" && ev.ThreadTimeStamp != ev.TimeStamp && b.once("msg:"+ev.Channel+ev.TimeStamp) {
 			h.Reply(ev.Channel, ev.ThreadTimeStamp, ev.User, ev.TimeStamp, StripMentions(ev.Text))
 		}
+	default:
+		log.Printf("slack: unhandled event %s (%T)", e.InnerEvent.Type, e.InnerEvent.Data)
 	}
 }
 

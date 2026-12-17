@@ -130,8 +130,10 @@ func (c *Coordinator) do(ctx context.Context, j job) {
 func (c *Coordinator) NewRequest(channel, user, ts, text string) {
 	app := c.cfg.AppByChannel(channel)
 	if app == nil || !c.cfg.IsOwner(user) || text == "" {
+		log.Printf("ignoring mention in %s from %s: app configured=%t owner=%t empty=%t", channel, user, app != nil, c.cfg.IsOwner(user), text == "")
 		return
 	}
+	log.Printf("new request in %s (%s) ts=%s", channel, app.Key, ts)
 	go func() {
 		ctx := c.ctx
 		c.slack.React(ctx, channel, ts, "eyes")
@@ -154,6 +156,7 @@ func (c *Coordinator) NewRequest(channel, user, ts, text string) {
 func (c *Coordinator) Reply(channel, threadTS, user, ts, text string) {
 	r := c.lookup(channel, threadTS)
 	if r == nil || !c.cfg.IsOwner(user) || text == "" {
+		log.Printf("ignoring reply in %s thread %s from %s: known thread=%t owner=%t", channel, threadTS, user, r != nil, c.cfg.IsOwner(user))
 		return
 	}
 	ctx := c.ctx
