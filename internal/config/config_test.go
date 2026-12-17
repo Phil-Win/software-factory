@@ -12,7 +12,7 @@ func TestLoadCollectibles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.IsOwner("U0CTQ082760") || c.IsOwner("U999") {
+	if !c.IsOwner("U0CUEHA3ECQ") || c.IsOwner("U999") {
 		t.Fatal("owners")
 	}
 	a := c.AppByChannel("C0CTL1GKGKC")

@@ -2,7 +2,7 @@
 # access is the host's `gh` login (machine user fgl-cm-engineer).
 suite: collectibles
 owners:
-  - U0CTQ082760            # Phil: the only one who can start requests and pass gates
+  - U0CUEHA3ECQ            # Phil in the Collectibles workspace: the only one who can start requests and pass gates
 log_channel:
   id: C0CTETSMQ9K
   name: factory-log
