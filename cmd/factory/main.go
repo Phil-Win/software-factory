@@ -95,7 +95,7 @@ func run(cfgPath, rolesDir string, checkOnly bool) error {
 	for _, a := range cfg.Apps {
 		if a.Enabled {
 			if err := gh.EnsureLabels(ctx, a.IssueRepo); err != nil {
-				return fmt.Errorf("labels on %s (the machine user needs Triage): %w", a.IssueRepo, err)
+				return fmt.Errorf("labels on %s: %w", a.IssueRepo, err)
 			}
 		}
 	}
