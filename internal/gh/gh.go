@@ -1,0 +1,136 @@
+// Package gh wraps the GitHub CLI (`gh`), authenticated as the suite's machine user.
+// Requests are issues; stages are labels (the machine user needs the Triage role).
+package gh
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"strconv"
+	"strings"
+)
+
+const LabelFactory = "factory"
+
+// Stage labels, in order.
+var Stages = []string{"requirements", "approval", "build", "pr", "blocked", "done"}
+
+func StageLabel(stage string) string { return "factory:" + stage }
+
+func run(ctx context.Context, stdin string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "gh", args...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("gh %s: %v: %s", args[0], err, strings.TrimSpace(errb.String()))
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+// EnsureLabels creates the factory labels if they're missing.
+func EnsureLabels(ctx context.Context, repo string) error {
+	colors := map[string]string{"requirements": "c5def5", "approval": "fbca04", "build": "1d76db",
+		"pr": "0e8a16", "blocked": "d93f0b", "done": "5319e7"}
+	if _, err := run(ctx, "", "label", "create", LabelFactory, "--repo", repo, "--color", "0052cc",
+		"--description", "Request handled by the software factory", "--force"); err != nil {
+		return err
+	}
+	for _, s := range Stages {
+		if _, err := run(ctx, "", "label", "create", StageLabel(s), "--repo", repo, "--color", colors[s],
+			"--description", "Software factory stage: "+s, "--force"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CreateIssue opens an issue and returns its number and URL.
+func CreateIssue(ctx context.Context, repo, title, body string, labels ...string) (int, string, error) {
+	args := []string{"issue", "create", "--repo", repo, "--title", title, "--body-file", "-"}
+	for _, l := range labels {
+		args = append(args, "--label", l)
+	}
+	url, err := run(ctx, body, args...)
+	if err != nil {
+		return 0, "", err
+	}
+	n, err := strconv.Atoi(url[strings.LastIndex(url, "/")+1:])
+	if err != nil {
+		return 0, url, fmt.Errorf("gh issue create: unexpected output %q", url)
+	}
+	return n, url, nil
+}
+
+// Comment adds an issue comment and returns its URL.
+func Comment(ctx context.Context, repo string, n int, body string) (string, error) {
+	return run(ctx, body, "issue", "comment", strconv.Itoa(n), "--repo", repo, "--body-file", "-")
+}
+
+// SetStage replaces the issue's factory:* stage label.
+func SetStage(ctx context.Context, repo string, n int, stage string) error {
+	args := []string{"issue", "edit", strconv.Itoa(n), "--repo", repo, "--add-label", StageLabel(stage)}
+	for _, s := range Stages {
+		if s != stage {
+			args = append(args, "--remove-label", StageLabel(s))
+		}
+	}
+	_, err := run(ctx, "", args...)
+	return err
+}
+
+func Close(ctx context.Context, repo string, n int, comment string) error {
+	_, err := run(ctx, "", "issue", "close", strconv.Itoa(n), "--repo", repo, "--comment", comment)
+	return err
+}
+
+type Issue struct {
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+	Body   string `json:"body"`
+	URL    string `json:"url"`
+	Labels []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
+}
+
+// Stage returns the issue's factory stage, or "".
+func (i Issue) Stage() string {
+	for _, l := range i.Labels {
+		if s, ok := strings.CutPrefix(l.Name, "factory:"); ok {
+			return s
+		}
+	}
+	return ""
+}
+
+func OpenIssues(ctx context.Context, repo string) ([]Issue, error) {
+	out, err := run(ctx, "", "issue", "list", "--repo", repo, "--label", LabelFactory, "--state", "open",
+		"--limit", "200", "--json", "number,title,body,url,labels")
+	if err != nil {
+		return nil, err
+	}
+	var is []Issue
+	return is, json.Unmarshal([]byte(out), &is)
+}
+
+// CreatePR opens a PR from fork:branch into upstream main and returns its URL.
+func CreatePR(ctx context.Context, upstream, forkOwner, branch, title, body string) (string, error) {
+	return run(ctx, body, "pr", "create", "--repo", upstream, "--base", "main",
+		"--head", forkOwner+":"+branch, "--title", title, "--body-file", "-")
+}
+
+// PRState returns OPEN, CLOSED or MERGED.
+func PRState(ctx context.Context, url string) (string, error) {
+	return run(ctx, "", "pr", "view", url, "--json", "state", "--jq", ".state")
+}
+
+// PRChecks returns a one-line summary of the PR's CI checks, or "" if none are reported yet.
+func PRChecks(ctx context.Context, url string) string {
+	out, _ := run(ctx, "", "pr", "checks", url, "--json", "bucket", "--jq", `group_by(.bucket) | map("\(.[0].bucket): \(length)") | join(", ")`)
+	return out
+}

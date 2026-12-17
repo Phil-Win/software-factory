@@ -1,0 +1,186 @@
+// Package runlog is the observer: an append-only SQLite record of every role run (tokens,
+// time, cost) plus per-request sessions and estimates. It is the historical record the
+// periodic report is built from; never delete it.
+package runlog
+
+import (
+	"database/sql"
+	"fmt"
+	"path/filepath"
+	"time"
+
+	"github.com/Phil-Win/software-factory/internal/claude"
+	_ "modernc.org/sqlite"
+)
+
+const schema = `
+CREATE TABLE IF NOT EXISTS runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  suite TEXT NOT NULL,
+  app TEXT NOT NULL,
+  issue_repo TEXT NOT NULL,
+  issue INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  step TEXT NOT NULL,
+  session_id TEXT,
+  models TEXT,
+  started_at TEXT NOT NULL,
+  ended_at TEXT NOT NULL,
+  duration_ms INTEGER,
+  num_turns INTEGER,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  cache_creation_tokens INTEGER,
+  cache_read_tokens INTEGER,
+  cost_usd REAL,
+  permission_denials INTEGER,
+  is_error INTEGER NOT NULL,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS runs_issue ON runs(issue_repo, issue);
+CREATE TABLE IF NOT EXISTS sessions (
+  issue_repo TEXT NOT NULL,
+  issue INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (issue_repo, issue, role)
+);
+CREATE TABLE IF NOT EXISTS estimates (
+  issue_repo TEXT NOT NULL,
+  issue INTEGER NOT NULL,
+  hours REAL NOT NULL,
+  reasoning TEXT,
+  recorded_at TEXT NOT NULL,
+  PRIMARY KEY (issue_repo, issue)
+);
+CREATE TABLE IF NOT EXISTS prs (
+  issue_repo TEXT NOT NULL,
+  issue INTEGER NOT NULL,
+  url TEXT NOT NULL,
+  opened_at TEXT NOT NULL,
+  PRIMARY KEY (issue_repo, issue, url)
+);
+CREATE TABLE IF NOT EXISTS checks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  issue_repo TEXT NOT NULL,
+  issue INTEGER NOT NULL,
+  round INTEGER NOT NULL,
+  passed INTEGER NOT NULL,
+  detail TEXT,
+  at TEXT NOT NULL
+);
+`
+
+type Log struct {
+	db    *sql.DB
+	suite string
+}
+
+func Open(dataDir, suite string) (*Log, error) {
+	db, err := sql.Open("sqlite", filepath.Join(dataDir, "factory.db")+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(schema); err != nil {
+		return nil, fmt.Errorf("runlog schema: %w", err)
+	}
+	return &Log{db: db, suite: suite}, nil
+}
+
+func (l *Log) Close() error { return l.db.Close() }
+
+func ts(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+// Run records one role run. r may be partly filled when the run failed.
+func (l *Log) Run(app, issueRepo string, issue int, role, step string, r *claude.Result, runErr error) error {
+	if r == nil {
+		r = &claude.Result{Started: time.Now(), Ended: time.Now()}
+	}
+	errText := ""
+	if runErr != nil {
+		errText = runErr.Error()
+	}
+	_, err := l.db.Exec(`INSERT INTO runs (suite, app, issue_repo, issue, role, step, session_id, models,
+		started_at, ended_at, duration_ms, num_turns, input_tokens, output_tokens, cache_creation_tokens,
+		cache_read_tokens, cost_usd, permission_denials, is_error, error)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		l.suite, app, issueRepo, issue, role, step, r.SessionID, r.Models(),
+		ts(r.Started), ts(r.Ended), r.DurationMS, r.NumTurns,
+		r.Usage.InputTokens, r.Usage.OutputTokens, r.Usage.CacheCreationInputTokens, r.Usage.CacheReadInputTokens,
+		r.TotalCostUSD, len(r.PermissionDenials), runErr != nil || r.IsError, errText)
+	return err
+}
+
+func (l *Log) Session(issueRepo string, issue int, role string) string {
+	var s string
+	_ = l.db.QueryRow(`SELECT session_id FROM sessions WHERE issue_repo=? AND issue=? AND role=?`, issueRepo, issue, role).Scan(&s)
+	return s
+}
+
+func (l *Log) SetSession(issueRepo string, issue int, role, id string) error {
+	if id == "" {
+		return nil
+	}
+	_, err := l.db.Exec(`INSERT INTO sessions (issue_repo, issue, role, session_id, updated_at) VALUES (?,?,?,?,?)
+		ON CONFLICT(issue_repo, issue, role) DO UPDATE SET session_id=excluded.session_id, updated_at=excluded.updated_at`,
+		issueRepo, issue, role, id, ts(time.Now()))
+	return err
+}
+
+func (l *Log) Estimate(issueRepo string, issue int, hours float64, reasoning string) error {
+	_, err := l.db.Exec(`INSERT INTO estimates (issue_repo, issue, hours, reasoning, recorded_at) VALUES (?,?,?,?,?)
+		ON CONFLICT(issue_repo, issue) DO UPDATE SET hours=excluded.hours, reasoning=excluded.reasoning, recorded_at=excluded.recorded_at`,
+		issueRepo, issue, hours, reasoning, ts(time.Now()))
+	return err
+}
+
+func (l *Log) Check(issueRepo string, issue, round int, passed bool, detail string) error {
+	_, err := l.db.Exec(`INSERT INTO checks (issue_repo, issue, round, passed, detail, at) VALUES (?,?,?,?,?,?)`,
+		issueRepo, issue, round, passed, detail, ts(time.Now()))
+	return err
+}
+
+// Totals is a request's usage so far.
+type Totals struct {
+	Runs         int
+	InputTokens  int64
+	OutputTokens int64
+	CacheTokens  int64
+	CostUSD      float64
+	Minutes      float64
+}
+
+func (l *Log) Totals(issueRepo string, issue int) Totals {
+	var t Totals
+	var ms sql.NullInt64
+	_ = l.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
+		COALESCE(SUM(cache_creation_tokens+cache_read_tokens),0), COALESCE(SUM(cost_usd),0), SUM(duration_ms)
+		FROM runs WHERE issue_repo=? AND issue=?`, issueRepo, issue).
+		Scan(&t.Runs, &t.InputTokens, &t.OutputTokens, &t.CacheTokens, &t.CostUSD, &ms)
+	t.Minutes = float64(ms.Int64) / 60000
+	return t
+}
+
+func (l *Log) AddPR(issueRepo string, issue int, url string) error {
+	_, err := l.db.Exec(`INSERT OR IGNORE INTO prs (issue_repo, issue, url, opened_at) VALUES (?,?,?,?)`,
+		issueRepo, issue, url, ts(time.Now()))
+	return err
+}
+
+func (l *Log) PRs(issueRepo string, issue int) []string {
+	rows, err := l.db.Query(`SELECT url FROM prs WHERE issue_repo=? AND issue=? ORDER BY opened_at`, issueRepo, issue)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var u string
+		if rows.Scan(&u) == nil {
+			out = append(out, u)
+		}
+	}
+	return out
+}

@@ -1,0 +1,138 @@
+// Package config loads a suite's config: its Slack workspace, its apps (each a channel and
+// a set of repos) and the people allowed to drive it. No secrets live here; tokens come from
+// the environment.
+package config
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+type Config struct {
+	Suite             string            `yaml:"suite"`
+	Owners            []string          `yaml:"owners"`      // Slack member IDs that may start requests and pass gates
+	LogChannel        Channel           `yaml:"log_channel"` // start, stop, errors
+	DataDir           string            `yaml:"data_dir"`    // SQLite run log, per-request worktrees
+	ReposDir          string            `yaml:"repos_dir"`   // clones: origin = fork, upstream = upstream
+	RulesFile         string            `yaml:"rules_file"`  // suite-wide rules appended to every role
+	Models            map[string]string `yaml:"models"`      // optional role -> model
+	MaxFixRounds      int               `yaml:"max_fix_rounds"`
+	PollMinutes       int               `yaml:"poll_minutes"` // how often to check open PRs
+	RunTimeoutMinutes int               `yaml:"run_timeout_minutes"`
+	Apps              []App             `yaml:"apps"`
+}
+
+type Channel struct {
+	ID   string `yaml:"id"`
+	Name string `yaml:"name"` // checked against Slack at startup
+}
+
+// App is one channel and the repos it works on.
+type App struct {
+	Key        string  `yaml:"key"`
+	Name       string  `yaml:"name"`
+	RolePrefix string  `yaml:"role_prefix"` // "CM" -> "CM Business Analyst"
+	Enabled    bool    `yaml:"enabled"`
+	Channel    Channel `yaml:"channel"`
+	IssueRepo  string  `yaml:"issue_repo"` // owner/name where request issues live
+	Repos      []Repo  `yaml:"repos"`      // the first repo holds docs/changes/
+}
+
+type Repo struct {
+	Name     string   `yaml:"name"`     // folder under repos_dir
+	Upstream string   `yaml:"upstream"` // owner/name, read-only for the machine user
+	Fork     string   `yaml:"fork"`     // owner/name the machine user pushes to
+	Checks   []string `yaml:"checks"`   // shell commands that must pass, run in the repo
+}
+
+func Load(path string) (*Config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var c Config
+	if err := yaml.Unmarshal(b, &c); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if c.MaxFixRounds == 0 {
+		c.MaxFixRounds = 3
+	}
+	if c.PollMinutes == 0 {
+		c.PollMinutes = 10
+	}
+	if c.RunTimeoutMinutes == 0 {
+		c.RunTimeoutMinutes = 120
+	}
+	return &c, c.validate()
+}
+
+func (c *Config) validate() error {
+	var errs []string
+	if c.Suite == "" {
+		errs = append(errs, "suite is required")
+	}
+	if len(c.Owners) == 0 {
+		errs = append(errs, "owners needs at least one Slack member ID")
+	}
+	for _, o := range c.Owners {
+		if !strings.HasPrefix(o, "U") && !strings.HasPrefix(o, "W") {
+			errs = append(errs, fmt.Sprintf("owner %q is not a Slack member ID", o))
+		}
+	}
+	if c.LogChannel.ID == "" {
+		errs = append(errs, "log_channel.id is required")
+	}
+	if c.DataDir == "" || c.ReposDir == "" {
+		errs = append(errs, "data_dir and repos_dir are required")
+	}
+	seen := map[string]bool{}
+	for _, a := range c.Apps {
+		if seen[a.Channel.ID] {
+			errs = append(errs, fmt.Sprintf("channel %s is used by more than one app", a.Channel.ID))
+		}
+		seen[a.Channel.ID] = true
+		if !a.Enabled {
+			continue
+		}
+		if a.Key == "" || a.Name == "" || a.Channel.ID == "" || a.IssueRepo == "" {
+			errs = append(errs, fmt.Sprintf("app %q: key, name, channel.id and issue_repo are required", a.Key))
+		}
+		if len(a.Repos) == 0 {
+			errs = append(errs, fmt.Sprintf("app %q: at least one repo is required", a.Key))
+		}
+		for _, r := range a.Repos {
+			if r.Name == "" || r.Upstream == "" || r.Fork == "" {
+				errs = append(errs, fmt.Sprintf("app %q: repo needs name, upstream and fork", a.Key))
+			}
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("config: %s", strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// AppByChannel returns the enabled app for a channel, or nil.
+func (c *Config) AppByChannel(id string) *App {
+	for i := range c.Apps {
+		if c.Apps[i].Enabled && c.Apps[i].Channel.ID == id {
+			return &c.Apps[i]
+		}
+	}
+	return nil
+}
+
+func (c *Config) IsOwner(user string) bool {
+	for _, o := range c.Owners {
+		if o == user {
+			return true
+		}
+	}
+	return false
+}
+
+// Model returns the configured model for a role, or "" for Claude Code's default.
+func (c *Config) Model(role string) string { return c.Models[role] }
