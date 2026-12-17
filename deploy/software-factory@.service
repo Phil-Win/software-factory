@@ -3,6 +3,9 @@
 Description=Software factory (%i)
 After=network-online.target postgresql.service
 Wants=network-online.target
+# Config errors (bad token, wrong channel) exit immediately; don't spin.
+StartLimitIntervalSec=600
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -14,9 +17,6 @@ Environment=PATH=/home/cm-engineer/.local/bin:/home/cm-engineer/bin:/home/cm-eng
 ExecStart=/opt/software-factory/factory -config suites/%i.yaml -roles roles
 Restart=on-failure
 RestartSec=30
-# Config errors (bad token, wrong channel) exit immediately; don't spin.
-StartLimitIntervalSec=600
-StartLimitBurst=5
 
 [Install]
 WantedBy=multi-user.target

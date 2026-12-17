@@ -95,7 +95,7 @@ func run(cfgPath, rolesDir string, checkOnly bool) error {
 	for _, a := range cfg.Apps {
 		if a.Enabled {
 			if err := gh.EnsureLabels(ctx, a.IssueRepo); err != nil {
-				return fmt.Errorf("labels on %s (the machine user needs Triage): %w", a.IssueRepo, err)
+				return fmt.Errorf("labels on %s: %w", a.IssueRepo, err)
 			}
 		}
 	}
@@ -117,12 +117,12 @@ func run(cfgPath, rolesDir string, checkOnly bool) error {
 			names = append(names, "#"+a.Channel.Name)
 		}
 	}
-	_, _ = bot.Post(ctx, slackbot.Message{Channel: cfg.LogChannel.ID, As: "Factory", Icon: ":factory:",
+	_, _ = bot.Post(ctx, slackbot.Message{Channel: cfg.LogChannel.ID,
 		Text: fmt.Sprintf("Factory %s up (suite %s). Listening in %s.", version, cfg.Suite, strings.Join(names, ", "))})
 
 	go co.Run(ctx)
 	err = bot.Run(ctx, co)
-	_, _ = bot.Post(context.Background(), slackbot.Message{Channel: cfg.LogChannel.ID, As: "Factory", Icon: ":factory:", Text: "Factory stopping."})
+	_, _ = bot.Post(context.Background(), slackbot.Message{Channel: cfg.LogChannel.ID, Text: "Factory stopping."})
 	if ctx.Err() != nil {
 		return nil
 	}

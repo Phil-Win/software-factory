@@ -19,12 +19,6 @@ var roleDisplay = map[string]string{
 	RoleTester:   "E2E Tester",
 }
 
-var roleIcon = map[string]string{
-	RoleBA:       ":clipboard:",
-	RoleEngineer: ":hammer_and_wrench:",
-	RoleTester:   ":test_tube:",
-}
-
 // The business analyst only reads; anything not listed is denied (permission mode dontAsk).
 var baTools = []string{"Read", "Grep", "Glob", "Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)",
 	"Bash(git status:*)", "Bash(ls:*)"}

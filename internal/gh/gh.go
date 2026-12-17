@@ -32,18 +32,29 @@ func run(ctx context.Context, stdin string, args ...string) (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 
-// EnsureLabels creates the factory labels if they're missing.
+// EnsureLabels creates the factory labels that are missing. Creating labels needs write access;
+// the machine user only has Triage, so on a new repo someone with write creates them once.
 func EnsureLabels(ctx context.Context, repo string) error {
-	colors := map[string]string{"requirements": "c5def5", "approval": "fbca04", "build": "1d76db",
-		"pr": "0e8a16", "blocked": "d93f0b", "done": "5319e7"}
-	if _, err := run(ctx, "", "label", "create", LabelFactory, "--repo", repo, "--color", "0052cc",
-		"--description", "Request handled by the software factory", "--force"); err != nil {
+	out, err := run(ctx, "", "label", "list", "--repo", repo, "--limit", "500", "--json", "name", "--jq", ".[].name")
+	if err != nil {
 		return err
 	}
+	have := map[string]bool{}
+	for _, l := range strings.Split(out, "\n") {
+		have[l] = true
+	}
+	colors := map[string]string{"requirements": "c5def5", "approval": "fbca04", "build": "1d76db",
+		"pr": "0e8a16", "blocked": "d93f0b", "done": "5319e7"}
+	want := [][3]string{{LabelFactory, "0052cc", "Request handled by the software factory"}}
 	for _, s := range Stages {
-		if _, err := run(ctx, "", "label", "create", StageLabel(s), "--repo", repo, "--color", colors[s],
-			"--description", "Software factory stage: "+s, "--force"); err != nil {
-			return err
+		want = append(want, [3]string{StageLabel(s), colors[s], "Software factory stage: " + s})
+	}
+	for _, w := range want {
+		if have[w[0]] {
+			continue
+		}
+		if _, err := run(ctx, "", "label", "create", w[0], "--repo", repo, "--color", w[1], "--description", w[2]); err != nil {
+			return fmt.Errorf("label %s is missing and couldn't be created (needs write access; create it once): %w", w[0], err)
 		}
 	}
 	return nil
