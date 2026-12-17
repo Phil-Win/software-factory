@@ -137,9 +137,9 @@ func OpenIssues(ctx context.Context, repo string) ([]Issue, error) {
 	return is, json.Unmarshal([]byte(out), &is)
 }
 
-// CreatePR opens a PR from fork:branch into upstream main and returns its URL.
-func CreatePR(ctx context.Context, upstream, forkOwner, branch, title, body string) (string, error) {
-	return run(ctx, body, "pr", "create", "--repo", upstream, "--base", "main",
+// CreatePR opens a PR from fork:branch into upstream's base branch and returns its URL.
+func CreatePR(ctx context.Context, upstream, base, forkOwner, branch, title, body string) (string, error) {
+	return run(ctx, body, "pr", "create", "--repo", upstream, "--base", base,
 		"--head", forkOwner+":"+branch, "--title", title, "--body-file", "-")
 }
 

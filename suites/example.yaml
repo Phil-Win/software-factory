@@ -36,6 +36,7 @@ apps:
       - name: shop-web
         upstream: example-org/shop-web
         fork: example-machine-user/shop-web
+        base: main          # optional, default main; the upstream branch work starts from and PRs target
         checks:
           - npm ci --no-audit --no-fund
           - npm run build

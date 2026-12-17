@@ -261,7 +261,7 @@ func (c *Coordinator) system(role string, r *Request) string {
 	}
 	fmt.Fprintf(&b, "\n\n# This request\n\nApp: %s. Issue: %s. Repos (folders in your working directory):\n", r.App.Name, r.IssueURL)
 	for _, repo := range r.App.Repos {
-		fmt.Fprintf(&b, "- %s (%s)\n", repo.Name, repo.Upstream)
+		fmt.Fprintf(&b, "- %s (%s, base %s)\n", repo.Name, repo.Upstream, repo.BaseBranch())
 		if len(repo.Checks) > 0 {
 			fmt.Fprintf(&b, "  Checks that must pass, run from the repo root: `%s`\n", strings.Join(repo.Checks, "`, `"))
 		}
@@ -407,7 +407,7 @@ func (c *Coordinator) stepBuild(ctx context.Context, r *Request) error {
 func (c *Coordinator) hasWork(r *Request) bool {
 	for _, repo := range r.App.Repos {
 		dir := c.repoDir(r, repo)
-		if b, _ := git(c.ctx, dir, "branch", "--show-current"); b == r.Branch() && changed(c.ctx, dir) {
+		if b, _ := git(c.ctx, dir, "branch", "--show-current"); b == r.Branch() && changed(c.ctx, dir, repo.BaseBranch()) {
 			return true
 		}
 	}
@@ -450,10 +450,7 @@ func (c *Coordinator) verifyAndShip(ctx context.Context, r *Request, commitMsg s
 		ok, report := c.checks(ctx, r)
 		_ = c.log.Check(r.App.IssueRepo, r.Issue, round, ok, report)
 		if ok {
-			if err := c.invoke(ctx, r, RoleBA, "final-check", fmt.Sprintf(
-				"The change is built and its checks pass. Compare it with the requirements you wrote: run `git diff upstream/main` "+
-					"in each repo folder and read %s/%s/spec.md and tests.md. Does it meet every requirement? Also estimate the engineering "+
-					"hours this change would have taken by hand.", r.App.Repos[0].Name, r.ChangesDir()), schemaBACheck, &check); err != nil {
+			if err := c.invoke(ctx, r, RoleBA, "final-check", finalCheckPrompt(r), schemaBACheck, &check); err != nil {
 				return err
 			}
 			if check.Status == "pass" {
@@ -477,12 +474,25 @@ func (c *Coordinator) verifyAndShip(ctx context.Context, r *Request, commitMsg s
 	return c.ship(ctx, r, commitMsg, check)
 }
 
+// finalCheckPrompt asks the business analyst to check the built change, diffing each repo
+// against its own base.
+func finalCheckPrompt(r *Request) string {
+	var diffs []string
+	for _, repo := range r.App.Repos {
+		diffs = append(diffs, fmt.Sprintf("%s: `git diff upstream/%s`", repo.Name, repo.BaseBranch()))
+	}
+	return fmt.Sprintf("The change is built and its checks pass. Compare it with the requirements you wrote: diff each "+
+		"repo folder against its own base (%s) and read %s/%s/spec.md and tests.md. Does it meet every requirement? Also "+
+		"estimate the engineering hours this change would have taken by hand.",
+		strings.Join(diffs, "; "), r.App.Repos[0].Name, r.ChangesDir())
+}
+
 // checks runs every repo's configured checks plus the acceptance tests.
 func (c *Coordinator) checks(ctx context.Context, r *Request) (bool, string) {
 	var fails []string
 	for _, repo := range r.App.Repos {
 		dir := c.repoDir(r, repo)
-		if !changed(ctx, dir) {
+		if !changed(ctx, dir, repo.BaseBranch()) {
 			continue
 		}
 		cmds := append([]string{}, repo.Checks...)
@@ -509,7 +519,7 @@ func (c *Coordinator) ship(ctx context.Context, r *Request, commitMsg string, ch
 	var lines []string
 	for _, repo := range r.App.Repos {
 		dir := c.repoDir(r, repo)
-		if !changed(ctx, dir) {
+		if !changed(ctx, dir, repo.BaseBranch()) {
 			continue
 		}
 		if err := commitAll(ctx, dir, msg); err != nil {
@@ -522,7 +532,7 @@ func (c *Coordinator) ship(ctx context.Context, r *Request, commitMsg string, ch
 		if url == "" {
 			body := c.prBody(r, repo, check)
 			var err error
-			url, err = gh.CreatePR(ctx, repo.Upstream, strings.SplitN(repo.Fork, "/", 2)[0], r.Branch(), r.Title, body)
+			url, err = gh.CreatePR(ctx, repo.Upstream, repo.BaseBranch(), strings.SplitN(repo.Fork, "/", 2)[0], r.Branch(), r.Title, body)
 			if err != nil {
 				return err
 			}
