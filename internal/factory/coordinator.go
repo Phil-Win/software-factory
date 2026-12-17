@@ -114,6 +114,8 @@ func (c *Coordinator) do(ctx context.Context, j job) {
 		err = c.stepBuild(ctx, j.req)
 	case "revise":
 		err = c.stepRevise(ctx, j.req, j.text)
+	case "resume":
+		err = c.stepResume(ctx, j.req)
 	case "poll":
 		c.poll(ctx)
 	}
@@ -178,6 +180,8 @@ func (c *Coordinator) Reply(channel, threadTS, user, ts, text string) {
 			switch {
 			case len(r.PRs) > 0:
 				c.enqueue(job{kind: "revise", req: r, text: "Retry: run the checks again and fix what fails."})
+			case c.approved(r) && c.hasWork(r):
+				c.enqueue(job{kind: "resume", req: r})
 			case c.approved(r):
 				c.enqueue(job{kind: "build", req: r})
 			default:
@@ -298,6 +302,11 @@ func (c *Coordinator) stepBA(ctx context.Context, r *Request, text string) error
 	if err := os.WriteFile(filepath.Join(c.WorkDir(r), "requirements.md"), []byte(out.Requirements+"\n"), 0o644); err != nil {
 		return err
 	}
+	if t := strings.TrimSpace(out.Title); t != "" && t != r.Title {
+		if err := gh.SetTitle(ctx, r.App.IssueRepo, r.Issue, t); err == nil {
+			r.Title = t
+		}
+	}
 	commentURL, err := gh.Comment(ctx, r.App.IssueRepo, r.Issue, "## Requirements (draft)\n\n"+out.Requirements)
 	if err != nil {
 		return err
@@ -310,6 +319,10 @@ func (c *Coordinator) stepBA(ctx context.Context, r *Request, text string) error
 }
 
 func (c *Coordinator) stepBuild(ctx context.Context, r *Request) error {
+	if c.hasWork(r) {
+		// A build already ran (e.g. it failed at the push): never reset its work.
+		return c.stepResume(ctx, r)
+	}
 	c.setStage(ctx, r, "build")
 	if err := c.startBranch(ctx, r); err != nil {
 		return err
@@ -366,6 +379,31 @@ func (c *Coordinator) stepBuild(ctx context.Context, r *Request) error {
 	if eng.Status == "blocked" {
 		return c.blocked(ctx, r, RoleEngineer, eng.Summary)
 	}
+	return c.verifyAndShip(ctx, r, "")
+}
+
+// hasWork reports whether any of the request's worktrees has commits or edits on its branch.
+func (c *Coordinator) hasWork(r *Request) bool {
+	for _, repo := range r.App.Repos {
+		dir := c.repoDir(r, repo)
+		if b, _ := git(c.ctx, dir, "branch", "--show-current"); b == r.Branch() && changed(c.ctx, dir) {
+			return true
+		}
+	}
+	return false
+}
+
+// stepResume picks a build up where it stopped: if the checks pass and the business analyst
+// already passed it, ship; otherwise go through the fix rounds and the final check again.
+func (c *Coordinator) stepResume(ctx context.Context, r *Request) error {
+	c.setStage(ctx, r, "build")
+	if ok, _ := c.checks(ctx, r); ok {
+		if h, why, found := c.log.GetEstimate(r.App.IssueRepo, r.Issue); found {
+			c.say(ctx, r, "", "Resuming: the checks still pass, so I'm pushing and opening the PR(s).")
+			return c.ship(ctx, r, "", baCheckOut{Status: "pass", Notes: "Passed (see the issue thread).", EstimateHours: h, Reasoning: why})
+		}
+	}
+	c.say(ctx, r, "", "Resuming the build where it stopped.")
 	return c.verifyAndShip(ctx, r, "")
 }
 

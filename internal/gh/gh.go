@@ -82,6 +82,11 @@ func Comment(ctx context.Context, repo string, n int, body string) (string, erro
 	return run(ctx, body, "issue", "comment", strconv.Itoa(n), "--repo", repo, "--body-file", "-")
 }
 
+func SetTitle(ctx context.Context, repo string, n int, title string) error {
+	_, err := run(ctx, "", "issue", "edit", strconv.Itoa(n), "--repo", repo, "--title", title)
+	return err
+}
+
 // SetStage replaces the issue's factory:* stage label.
 func SetStage(ctx context.Context, repo string, n int, stage string) error {
 	args := []string{"issue", "edit", strconv.Itoa(n), "--repo", repo, "--add-label", StageLabel(stage)}

@@ -68,7 +68,7 @@ func sh(t *testing.T, dir string, args ...string) {
 }
 
 // fakeGH puts a `gh` on PATH that logs its arguments and prints plausible output.
-func fakeGH(t *testing.T) string {
+func fakeGH(t *testing.T) (logPath, binDir string) {
 	bin := t.TempDir()
 	logf := filepath.Join(bin, "gh.log")
 	script := `#!/bin/sh
@@ -78,13 +78,13 @@ case "$1 $2" in
   "issue create") echo https://github.com/o/app1/issues/7 ;;
   "issue comment") echo https://github.com/o/app1/issues/7#issuecomment-1 ;;
   "issue list") echo '[]' ;;
-  "pr create") echo https://github.com/o/app1/pull/3 ;;
+  "pr create") if [ -e ` + bin + `/fail-pr ]; then rm ` + bin + `/fail-pr; echo "refusing to allow a Personal Access Token to create or update workflow" >&2; exit 1; fi; echo https://github.com/o/app1/pull/3 ;;
   "pr view") echo MERGED ;;
 esac
 `
 	os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	return logf
+	return logf, bin
 }
 
 func result(role string, v any) *claude.Result {
@@ -97,7 +97,7 @@ func TestRequestToMerge(t *testing.T) {
 	for k, v := range map[string]string{"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"} {
 		t.Setenv(k, v)
 	}
-	ghLog := fakeGH(t)
+	ghLog, ghBin := fakeGH(t)
 	root := t.TempDir()
 	// upstream (o/app1) and fork (bot/app1) as bare repos; the clone has origin = fork.
 	seed := filepath.Join(root, "seed")
@@ -169,10 +169,20 @@ func TestRequestToMerge(t *testing.T) {
 		t.Fatalf("gate post: %+v", gate)
 	}
 
+	// The first PR creation fails (as a missing token scope would); "retry" must resume at the
+	// push, keeping the built work and without running the roles again.
+	os.WriteFile(filepath.Join(ghBin, "fail-pr"), nil, 0o644)
 	c.Action(actApprove, "o/app1#7", "U9", "C1", "100.1") // not the owner: ignored
 	c.Action(actApprove, "o/app1#7", "U1", "C1", "100.1")
 	fs.waitFor(t, "Acceptance tests written")
+	fs.waitFor(t, "The build step failed")
+	before := rl.Totals("o/app1", 7).Runs
+	c.Reply("C1", "100.1", "U1", "100.3", "retry")
+	fs.waitFor(t, "Resuming: the checks still pass")
 	pr := fs.waitFor(t, "PR ready")
+	if after := rl.Totals("o/app1", 7).Runs; after != before {
+		t.Fatalf("retry ran the roles again: %d -> %d runs", before, after)
+	}
 	if !strings.Contains(pr.Text, "https://github.com/o/app1/pull/3") || !strings.Contains(pr.Text, "3.0 h") {
 		t.Fatalf("handoff: %s", pr.Text)
 	}
@@ -200,9 +210,13 @@ func TestRequestToMerge(t *testing.T) {
 			t.Errorf("gh never called with %q", want)
 		}
 	}
+	errs := 0
 	for _, p := range fs.posts {
 		if strings.HasPrefix(p.Text, "ERR") {
-			t.Errorf("error posted: %s", p.Text)
+			errs++
 		}
+	}
+	if errs != 1 { // the one deliberate PR failure
+		t.Errorf("want 1 error post, got %d", errs)
 	}
 }

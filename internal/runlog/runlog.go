@@ -136,6 +136,12 @@ func (l *Log) Estimate(issueRepo string, issue int, hours float64, reasoning str
 	return err
 }
 
+// GetEstimate returns the business analyst's estimate for a request, if one was recorded.
+func (l *Log) GetEstimate(issueRepo string, issue int) (hours float64, reasoning string, found bool) {
+	err := l.db.QueryRow(`SELECT hours, COALESCE(reasoning,'') FROM estimates WHERE issue_repo=? AND issue=?`, issueRepo, issue).Scan(&hours, &reasoning)
+	return hours, reasoning, err == nil
+}
+
 func (l *Log) Check(issueRepo string, issue, round int, passed bool, detail string) error {
 	_, err := l.db.Exec(`INSERT INTO checks (issue_repo, issue, round, passed, detail, at) VALUES (?,?,?,?,?,?)`,
 		issueRepo, issue, round, passed, detail, ts(time.Now()))

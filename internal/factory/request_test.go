@@ -28,3 +28,11 @@ func TestSlugTitle(t *testing.T) {
 		t.Errorf("Title = %q", got)
 	}
 }
+
+func TestTitleStripsSlackLinks(t *testing.T) {
+	in := "Our <https://admin.example.com/sealed-breaks|admin.example.com/sealed-breaks> and <https://x.y> crash"
+	want := "Our admin.example.com/sealed-breaks and https://x.y crash"
+	if got := Title(in); got != want {
+		t.Fatalf("Title = %q", got)
+	}
+}

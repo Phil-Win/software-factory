@@ -76,9 +76,22 @@ func Slugify(s string) string {
 	return s
 }
 
-// Title is the first line of a request, shortened.
+var slackLink = regexp.MustCompile(`<([^>|]+)\|([^>]+)>|<([^>|]+)>`)
+
+// Plain turns Slack markup (<url|label>, <url>) into plain text.
+func Plain(s string) string {
+	return slackLink.ReplaceAllStringFunc(s, func(m string) string {
+		p := slackLink.FindStringSubmatch(m)
+		if p[2] != "" {
+			return p[2]
+		}
+		return p[3]
+	})
+}
+
+// Title is the first line of a request, shortened, without Slack markup.
 func Title(text string) string {
-	t := strings.TrimSpace(strings.SplitN(strings.TrimSpace(text), "\n", 2)[0])
+	t := strings.TrimSpace(strings.SplitN(strings.TrimSpace(Plain(text)), "\n", 2)[0])
 	if len(t) > 80 {
 		t = strings.TrimSpace(t[:77]) + "..."
 	}
