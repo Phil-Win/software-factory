@@ -83,13 +83,21 @@ func Open(dataDir, suite string) (*Log, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema); err != nil {
-		return nil, fmt.Errorf("runlog schema: %w", err)
+	for _, q := range []string{schema, ledgerSchema} {
+		if _, err := db.Exec(q); err != nil {
+			return nil, fmt.Errorf("runlog schema: %w", err)
+		}
 	}
 	return &Log{db: db, suite: suite}, nil
 }
 
 func (l *Log) Close() error { return l.db.Close() }
+
+// DB is the underlying database, for read-only reports (the ledger export).
+func (l *Log) DB() *sql.DB { return l.db }
+
+// Suite is the suite this log records.
+func (l *Log) Suite() string { return l.suite }
 
 func ts(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
@@ -170,8 +178,12 @@ func (l *Log) Totals(issueRepo string, issue int) Totals {
 }
 
 func (l *Log) AddPR(issueRepo string, issue int, url string) error {
-	_, err := l.db.Exec(`INSERT OR IGNORE INTO prs (issue_repo, issue, url, opened_at) VALUES (?,?,?,?)`,
-		issueRepo, issue, url, ts(time.Now()))
+	now := ts(time.Now())
+	if _, err := l.db.Exec(`INSERT OR IGNORE INTO prs (issue_repo, issue, url, opened_at) VALUES (?,?,?,?)`,
+		issueRepo, issue, url, now); err != nil {
+		return err
+	}
+	_, err := l.db.Exec(`UPDATE requests SET first_pr_at=? WHERE issue_repo=? AND issue=? AND first_pr_at IS NULL`, now, issueRepo, issue)
 	return err
 }
 

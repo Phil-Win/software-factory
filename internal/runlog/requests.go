@@ -1,0 +1,104 @@
+package runlog
+
+import (
+	"time"
+)
+
+// The ledger: one row per request (what it was, when it moved) and an event log of who acted on
+// it. Events record only the kind of action and when, never message text.
+const ledgerSchema = `
+CREATE TABLE IF NOT EXISTS requests (
+  issue_repo TEXT NOT NULL,
+  issue INTEGER NOT NULL,
+  app TEXT NOT NULL,
+  url TEXT,
+  title TEXT,
+  kind TEXT,
+  rework_of TEXT,
+  estimate_hours REAL,
+  estimate_reasoning TEXT,
+  created_at TEXT NOT NULL,
+  approved_at TEXT,
+  first_pr_at TEXT,
+  merged_at TEXT,
+  outcome TEXT NOT NULL DEFAULT 'open',
+  PRIMARY KEY (issue_repo, issue)
+);
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  issue_repo TEXT NOT NULL,
+  issue INTEGER NOT NULL,
+  actor TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_issue ON events(issue_repo, issue);
+`
+
+// Actors for Event.
+const (
+	ActorOwner   = "owner"   // a person: request, answer, approve, changes, note, review, retry
+	ActorFactory = "factory" // the coordinator: stage:<stage>
+)
+
+// AddRequest records a new request. It keeps an existing row (a restart re-adds open requests).
+func (l *Log) AddRequest(app, issueRepo string, issue int, url, title string, created time.Time) error {
+	_, err := l.db.Exec(`INSERT OR IGNORE INTO requests (issue_repo, issue, app, url, title, created_at) VALUES (?,?,?,?,?,?)`,
+		issueRepo, issue, app, url, title, ts(created))
+	return err
+}
+
+func (l *Log) SetRequestTitle(issueRepo string, issue int, title string) error {
+	_, err := l.db.Exec(`UPDATE requests SET title=? WHERE issue_repo=? AND issue=?`, title, issueRepo, issue)
+	return err
+}
+
+// Plan records the business analyst's classification and up-front estimate. It is locked once the
+// requirements are approved, so it can't drift toward what the build turned out to cost.
+func (l *Log) Plan(issueRepo string, issue int, kind, reworkOf string, hours float64, reasoning string) error {
+	_, err := l.db.Exec(`UPDATE requests SET kind=?, rework_of=?, estimate_hours=?, estimate_reasoning=?
+		WHERE issue_repo=? AND issue=? AND approved_at IS NULL`, kind, reworkOf, hours, reasoning, issueRepo, issue)
+	return err
+}
+
+func (l *Log) Approved(issueRepo string, issue int, at time.Time) error {
+	_, err := l.db.Exec(`UPDATE requests SET approved_at=? WHERE issue_repo=? AND issue=? AND approved_at IS NULL`, ts(at), issueRepo, issue)
+	return err
+}
+
+// Merged closes a request as delivered.
+func (l *Log) Merged(issueRepo string, issue int, at time.Time) error {
+	_, err := l.db.Exec(`UPDATE requests SET merged_at=?, outcome='merged' WHERE issue_repo=? AND issue=?`, ts(at), issueRepo, issue)
+	return err
+}
+
+// Event records that someone acted on a request (no message text).
+func (l *Log) Event(issueRepo string, issue int, actor, kind string) error {
+	_, err := l.db.Exec(`INSERT INTO events (issue_repo, issue, actor, kind, at) VALUES (?,?,?,?,?)`,
+		issueRepo, issue, actor, kind, ts(time.Now()))
+	return err
+}
+
+// Untracked lists requests that have runs but no ledger row (from before the ledger existed).
+type Untracked struct {
+	App, IssueRepo string
+	Issue          int
+}
+
+func (l *Log) Untracked() ([]Untracked, error) {
+	rows, err := l.db.Query(`SELECT DISTINCT r.app, r.issue_repo, r.issue FROM runs r
+		LEFT JOIN requests q ON q.issue_repo=r.issue_repo AND q.issue=r.issue WHERE q.issue IS NULL ORDER BY r.issue_repo, r.issue`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Untracked
+	for rows.Next() {
+		var u Untracked
+		if err := rows.Scan(&u.App, &u.IssueRepo, &u.Issue); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}

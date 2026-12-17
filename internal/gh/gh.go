@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const LabelFactory = "factory"
@@ -105,11 +106,13 @@ func Close(ctx context.Context, repo string, n int, comment string) error {
 }
 
 type Issue struct {
-	Number int    `json:"number"`
-	Title  string `json:"title"`
-	Body   string `json:"body"`
-	URL    string `json:"url"`
-	Labels []struct {
+	Number    int       `json:"number"`
+	Title     string    `json:"title"`
+	Body      string    `json:"body"`
+	URL       string    `json:"url"`
+	State     string    `json:"state"`
+	CreatedAt time.Time `json:"createdAt"`
+	Labels    []struct {
 		Name string `json:"name"`
 	} `json:"labels"`
 }
@@ -126,7 +129,7 @@ func (i Issue) Stage() string {
 
 func OpenIssues(ctx context.Context, repo string) ([]Issue, error) {
 	out, err := run(ctx, "", "issue", "list", "--repo", repo, "--label", LabelFactory, "--state", "open",
-		"--limit", "200", "--json", "number,title,body,url,labels")
+		"--limit", "200", "--json", "number,title,body,url,labels,state,createdAt")
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +145,34 @@ func CreatePR(ctx context.Context, upstream, forkOwner, branch, title, body stri
 
 // PRState returns OPEN, CLOSED or MERGED.
 func PRState(ctx context.Context, url string) (string, error) {
-	return run(ctx, "", "pr", "view", url, "--json", "state", "--jq", ".state")
+	st, _, err := PRInfo(ctx, url)
+	return st, err
+}
+
+// PRInfo returns the PR's state (OPEN, CLOSED, MERGED) and, once merged, when.
+func PRInfo(ctx context.Context, url string) (state string, mergedAt time.Time, err error) {
+	out, err := run(ctx, "", "pr", "view", url, "--json", "state,mergedAt", "--jq", `.state + " " + (.mergedAt // "")`)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	f := strings.Fields(out)
+	if len(f) == 0 {
+		return "", time.Time{}, fmt.Errorf("gh pr view %s: empty output", url)
+	}
+	if len(f) > 1 {
+		mergedAt, _ = time.Parse(time.RFC3339, f[1])
+	}
+	return f[0], mergedAt, nil
+}
+
+// GetIssue reads one issue (any state).
+func GetIssue(ctx context.Context, repo string, n int) (Issue, error) {
+	var is Issue
+	out, err := run(ctx, "", "issue", "view", strconv.Itoa(n), "--repo", repo, "--json", "number,title,body,url,labels,state,createdAt")
+	if err != nil {
+		return is, err
+	}
+	return is, json.Unmarshal([]byte(out), &is)
 }
 
 // PRChecks returns a one-line summary of the PR's CI checks, or "" if none are reported yet.

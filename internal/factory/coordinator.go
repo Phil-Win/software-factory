@@ -149,6 +149,10 @@ func (c *Coordinator) NewRequest(channel, user, ts, text string) {
 			return
 		}
 		r.Issue, r.IssueURL = n, url
+		if err := c.log.AddRequest(app.Key, app.IssueRepo, n, url, r.Title, time.Now()); err != nil {
+			log.Printf("runlog: %v", err)
+		}
+		c.event(r, runlog.ActorOwner, "request")
 		c.add(r)
 		c.say(ctx, r, "", fmt.Sprintf("Opened <%s|%s#%d>. The business analyst is reading it.", url, app.IssueRepo, n))
 		c.enqueue(job{kind: "ba", req: r, text: text})
@@ -164,19 +168,23 @@ func (c *Coordinator) Reply(channel, threadTS, user, ts, text string) {
 	ctx := c.ctx
 	switch c.stage(r) {
 	case "requirements", "approval":
+		c.event(r, runlog.ActorOwner, "answer")
 		c.slack.React(ctx, channel, ts, "eyes")
 		c.enqueue(job{kind: "ba", req: r, text: text})
 	case "build":
+		c.event(r, runlog.ActorOwner, "note")
 		c.mu.Lock()
 		r.Notes = append(r.Notes, text)
 		c.mu.Unlock()
 		c.slack.React(ctx, channel, ts, "memo")
 	case "pr":
+		c.event(r, runlog.ActorOwner, "review")
 		c.slack.React(ctx, channel, ts, "eyes")
 		c.enqueue(job{kind: "revise", req: r, text: text})
 	case "blocked":
 		c.slack.React(ctx, channel, ts, "eyes")
 		if strings.EqualFold(strings.TrimSpace(text), "retry") {
+			c.event(r, runlog.ActorOwner, "retry")
 			switch {
 			case len(r.PRs) > 0:
 				c.enqueue(job{kind: "revise", req: r, text: "Retry: run the checks again and fix what fails."})
@@ -189,6 +197,7 @@ func (c *Coordinator) Reply(channel, threadTS, user, ts, text string) {
 			}
 			return
 		}
+		c.event(r, runlog.ActorOwner, "note")
 		c.mu.Lock()
 		r.Notes = append(r.Notes, text)
 		c.mu.Unlock()
@@ -213,11 +222,16 @@ func (c *Coordinator) Action(actionID, value, user, channel, threadTS string) {
 			c.slack.Errorf(ctx, c.cfg.LogChannel.ID, "%s: recording approval: %v", r.Key(), err)
 			return
 		}
+		c.event(r, runlog.ActorOwner, "approve")
+		if err := c.log.Approved(r.App.IssueRepo, r.Issue, time.Now()); err != nil {
+			log.Printf("runlog: %v", err)
+		}
 		c.setStage(ctx, r, "build")
 		_, _ = gh.Comment(ctx, r.App.IssueRepo, r.Issue, "Requirements approved by Phil.")
 		c.say(ctx, r, "", ":white_check_mark: Requirements approved. The engineer is writing the spec; the tester writes acceptance tests next.")
 		c.enqueue(job{kind: "build", req: r})
 	case actChanges:
+		c.event(r, runlog.ActorOwner, "changes")
 		c.setStage(ctx, r, "requirements")
 		c.say(ctx, r, RoleBA, "What should change? Reply in this thread.")
 	}
@@ -308,7 +322,11 @@ func (c *Coordinator) stepBA(ctx context.Context, r *Request, text string) error
 	if t := strings.TrimSpace(out.Title); t != "" && t != r.Title {
 		if err := gh.SetTitle(ctx, r.App.IssueRepo, r.Issue, t); err == nil {
 			r.Title = t
+			_ = c.log.SetRequestTitle(r.App.IssueRepo, r.Issue, t)
 		}
+	}
+	if err := c.log.Plan(r.App.IssueRepo, r.Issue, out.Kind, strings.TrimSpace(out.ReworkOf), out.EstimateHours, out.EstimateReasoning); err != nil {
+		log.Printf("runlog: %v", err)
 	}
 	commentURL, err := gh.Comment(ctx, r.App.IssueRepo, r.Issue, "## Requirements (draft)\n\n"+out.Requirements)
 	if err != nil {
@@ -570,12 +588,16 @@ func (c *Coordinator) poll(ctx context.Context) {
 	c.mu.Unlock()
 	for _, r := range open {
 		merged, closed := 0, 0
+		var last time.Time
 		for _, u := range r.PRs {
-			switch st, err := gh.PRState(ctx, u); {
+			switch st, at, err := gh.PRInfo(ctx, u); {
 			case err != nil:
 				log.Printf("poll %s: %v", u, err)
 			case st == "MERGED":
 				merged++
+				if at.After(last) {
+					last = at
+				}
 			case st == "CLOSED":
 				closed++
 			}
@@ -588,6 +610,12 @@ func (c *Coordinator) poll(ctx context.Context) {
 			tot := c.log.Totals(r.App.IssueRepo, r.Issue)
 			summary := fmt.Sprintf("Merged. %d role runs, %s input + %s output tokens (%s cache), %.0f min of model time, ~$%.2f API-equivalent.",
 				tot.Runs, humanInt(tot.InputTokens), humanInt(tot.OutputTokens), humanInt(tot.CacheTokens), tot.Minutes, tot.CostUSD)
+			if last.IsZero() {
+				last = time.Now()
+			}
+			if err := c.log.Merged(r.App.IssueRepo, r.Issue, last); err != nil {
+				log.Printf("runlog: %v", err)
+			}
 			c.setStage(ctx, r, "done")
 			_ = gh.Close(ctx, r.App.IssueRepo, r.Issue, summary)
 			c.say(ctx, r, "", ":rocket: "+summary+" It deploys on merge; check it once it's live.")
@@ -614,6 +642,9 @@ func (c *Coordinator) recover(ctx context.Context) {
 			}
 			r := &Request{App: app, Issue: is.Number, IssueURL: is.URL, Title: is.Title, Channel: ch, ThreadTS: th,
 				Slug: slug, Date: date, Stage: is.Stage(), PRs: c.log.PRs(app.IssueRepo, is.Number)}
+			if err := c.log.AddRequest(app.Key, app.IssueRepo, is.Number, is.URL, is.Title, is.CreatedAt); err != nil {
+				log.Printf("runlog: %v", err)
+			}
 			c.add(r)
 			if r.Stage == "build" {
 				c.setStage(ctx, r, "blocked")
@@ -636,11 +667,21 @@ func (c *Coordinator) setStage(ctx context.Context, r *Request, stage string) {
 	same := r.Stage == stage
 	r.Stage = stage
 	c.mu.Unlock()
+	if !same {
+		c.event(r, runlog.ActorFactory, "stage:"+stage)
+	}
 	if same && stage != "requirements" {
 		return
 	}
 	if err := gh.SetStage(ctx, r.App.IssueRepo, r.Issue, stage); err != nil {
 		log.Printf("set stage %s on %s: %v", stage, r.Key(), err)
+	}
+}
+
+// event records who acted on a request, for the ledger.
+func (c *Coordinator) event(r *Request, actor, kind string) {
+	if err := c.log.Event(r.App.IssueRepo, r.Issue, actor, kind); err != nil {
+		log.Printf("runlog: %v", err)
 	}
 }
 

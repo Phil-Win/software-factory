@@ -120,8 +120,10 @@ in Slack ("CM Business Analyst"), via `chat:write.customize` on one Slack app.
   this is the historical record and is never replaced.
 - **At close,** the business analyst records an estimate of the engineering hours the change would
   have taken by hand, with its reasoning; Phil can add a value note at the merge gate.
-- **Periodic report** (phase 4): from issues, PRs and SQLite: what shipped, tokens per feature,
-  estimated hours saved, value.
+- **Ledger** (`factory export`, see [running.md](running.md#ledger-export)): what shipped, tokens
+  and API-equivalent cost per request and phase, estimated hours delivered, rework share, first-pass
+  rate, lead time and how often a person had to act. Each suite publishes it from its own HQ repo;
+  a cross-suite dashboard reads those files.
 
 ## Usage limits
 

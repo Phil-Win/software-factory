@@ -42,8 +42,12 @@ const (
 "status":{"type":"string","enum":["questions","ready"]},
 "message":{"type":"string","description":"For questions: the questions for Phil. For ready: a short summary of the requirements for Slack."},
 "title":{"type":"string","description":"A short title for the request (under 70 characters)."},
-"requirements_markdown":{"type":"string","description":"When ready: the full requirements document in Markdown. Empty for questions."}},
-"required":["status","message","title","requirements_markdown"]}`
+"requirements_markdown":{"type":"string","description":"When ready: the full requirements document in Markdown. Empty for questions."},
+"kind":{"type":"string","enum":["feature","fix","rework","chore"],"description":"feature: new behaviour. fix: a defect in older behaviour. rework: redoing or repairing something delivered in the last 30 days. chore: upkeep with no behaviour change."},
+"rework_of":{"type":"string","description":"For rework: the issue(s) or PR(s) being redone, as owner/repo#123. Otherwise empty."},
+"estimate_hours":{"type":"number","description":"When ready: hours a competent engineer who knows this codebase would need to deliver these requirements by hand. 0 for questions."},
+"estimate_reasoning":{"type":"string","description":"When ready: the pieces and roughly how long each takes. Empty for questions."}},
+"required":["status","message","title","requirements_markdown","kind","rework_of","estimate_hours","estimate_reasoning"]}`
 
 	schemaBACheck = `{"type":"object","properties":{
 "status":{"type":"string","enum":["pass","fail"]},
@@ -68,10 +72,14 @@ const (
 )
 
 type baOut struct {
-	Status       string `json:"status"`
-	Message      string `json:"message"`
-	Title        string `json:"title"`
-	Requirements string `json:"requirements_markdown"`
+	Status            string  `json:"status"`
+	Message           string  `json:"message"`
+	Title             string  `json:"title"`
+	Requirements      string  `json:"requirements_markdown"`
+	Kind              string  `json:"kind"`
+	ReworkOf          string  `json:"rework_of"`
+	EstimateHours     float64 `json:"estimate_hours"`
+	EstimateReasoning string  `json:"estimate_reasoning"`
 }
 
 type baCheckOut struct {
