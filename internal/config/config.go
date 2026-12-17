@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -47,6 +48,18 @@ type Repo struct {
 	Upstream string   `yaml:"upstream"` // owner/name, read-only for the machine user
 	Fork     string   `yaml:"fork"`     // owner/name the machine user pushes to
 	Checks   []string `yaml:"checks"`   // shell commands that must pass, run in the repo
+	Base     string   `yaml:"base"`     // branch on upstream that work starts from and PRs target; default main
+}
+
+// DefaultBase is a repo's base branch when its config leaves base blank.
+const DefaultBase = "main"
+
+// BaseBranch returns the repo's base branch on its upstream: base, trimmed, or DefaultBase.
+func (r Repo) BaseBranch() string {
+	if b := strings.TrimSpace(r.Base); b != "" {
+		return b
+	}
+	return DefaultBase
 }
 
 func Load(path string) (*Config, error) {
@@ -57,6 +70,11 @@ func Load(path string) (*Config, error) {
 	var c Config
 	if err := yaml.Unmarshal(b, &c); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	for i := range c.Apps {
+		for j := range c.Apps[i].Repos {
+			c.Apps[i].Repos[j].Base = c.Apps[i].Repos[j].BaseBranch()
+		}
 	}
 	if c.RulesFile != "" && !filepath.IsAbs(c.RulesFile) {
 		c.RulesFile = filepath.Join(filepath.Dir(path), c.RulesFile)
@@ -98,6 +116,12 @@ func (c *Config) validate() error {
 			errs = append(errs, fmt.Sprintf("channel %s is used by more than one app", a.Channel.ID))
 		}
 		seen[a.Channel.ID] = true
+		for _, r := range a.Repos {
+			// base goes into git and gh arguments: no spaces, and never readable as an option.
+			if b := r.BaseBranch(); strings.ContainsFunc(b, unicode.IsSpace) || strings.HasPrefix(b, "-") {
+				errs = append(errs, fmt.Sprintf("app %q: repo %q: base %q must not contain whitespace or start with \"-\"", a.Key, r.Name, b))
+			}
+		}
 		if !a.Enabled {
 			continue
 		}

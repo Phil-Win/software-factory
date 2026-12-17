@@ -49,7 +49,7 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 	return s, nil
 }
 
-// prepare creates the request's worktrees, detached at the latest upstream/main.
+// prepare creates the request's worktrees, detached at the latest upstream/<base> of each repo.
 func (c *Coordinator) prepare(ctx context.Context, r *Request) error {
 	if err := os.MkdirAll(c.WorkDir(r), 0o755); err != nil {
 		return err
@@ -63,33 +63,33 @@ func (c *Coordinator) prepare(ctx context.Context, r *Request) error {
 		if _, err := git(ctx, clone, "fetch", "-q", "upstream"); err != nil {
 			return err
 		}
-		if _, err := git(ctx, clone, "worktree", "add", "-q", "--detach", dst, "upstream/main"); err != nil {
+		if _, err := git(ctx, clone, "worktree", "add", "-q", "--detach", dst, "upstream/"+repo.BaseBranch()); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// startBranch moves every worktree to the latest upstream/main on the request's branch.
+// startBranch moves every worktree to the latest upstream/<base> of its repo on the request's branch.
 func (c *Coordinator) startBranch(ctx context.Context, r *Request) error {
 	for _, repo := range r.App.Repos {
 		dir := c.repoDir(r, repo)
 		if _, err := git(ctx, dir, "fetch", "-q", "upstream"); err != nil {
 			return err
 		}
-		if _, err := git(ctx, dir, "checkout", "-q", "-B", r.Branch(), "upstream/main"); err != nil {
+		if _, err := git(ctx, dir, "checkout", "-q", "-B", r.Branch(), "upstream/"+repo.BaseBranch()); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// changed reports whether a repo has commits or edits beyond upstream/main.
-func changed(ctx context.Context, dir string) bool {
+// changed reports whether a repo has commits or edits beyond upstream/<base>.
+func changed(ctx context.Context, dir, base string) bool {
 	if s, _ := git(ctx, dir, "status", "--porcelain"); s != "" {
 		return true
 	}
-	n, _ := git(ctx, dir, "rev-list", "--count", "upstream/main..HEAD")
+	n, _ := git(ctx, dir, "rev-list", "--count", "upstream/"+base+"..HEAD")
 	k, _ := strconv.Atoi(n)
 	return k > 0
 }

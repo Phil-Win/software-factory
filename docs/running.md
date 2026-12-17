@@ -48,6 +48,18 @@ The suite's private files go in `/etc/software-factory/` (directory mode 750, gr
 | `<suite>.rules.md` (or whatever `rules_file` names) | Rules every role follows ([example](../suites/example.rules.md)) | Same |
 | `<suite>.env` | `SLACK_APP_TOKEN=xapp-…` and `SLACK_BOT_TOKEN=xoxb-…`, mode 640 | The owner, by hand |
 
+### Repo settings
+
+Each app lists its repos under `repos:` in the suite config:
+
+| Field | What |
+| --- | --- |
+| `name` | Folder under `repos_dir` (a clone with origin = the fork, upstream = the upstream) |
+| `upstream` | `owner/name` the PRs go to |
+| `fork` | `owner/name` the machine user pushes to |
+| `checks` | Shell commands that must pass, run from the repo root, when the repo changed |
+| `base` | Optional, default `main`. The upstream branch the repo integrates on. Request worktrees and branches start at `upstream/<base>`, PRs target it (`gh pr create --base <base>`), a repo counts as changed (so its checks run and a PR opens) when it has uncommitted edits or commits in `upstream/<base>..HEAD`, and the business analyst's final check diffs against it. No whitespace and no leading `-`. Changing it doesn't move requests already in flight. |
+
 First start:
 
 ```bash
