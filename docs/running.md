@@ -101,3 +101,17 @@ Run it as the suite's user. It writes two files:
 It's safe while the factory runs. `-titles=false` leaves out titles and links, for a public sink.
 `-backfill` (once, needs `gh`) adds rows for requests from before the ledger existed, taken from the
 GitHub issue, the PRs' merge times and the approval file.
+
+### Publishing it nightly
+
+`software-factory-ledger@<suite>.timer` runs `deploy/ledger-publish.sh <suite>` at 05:00 UTC. The
+script clones the target repo, runs the export into it and pushes, committing only when something
+besides the generation time changed. To turn it on:
+
+1. On the host, as the suite's user, make an ssh key and an `~/.ssh/config` alias for it. Add the
+   public key to the target repo as a deploy key **with write access**. That key can write to that
+   one repo only, so the machine user needs no extra access.
+2. Write `/etc/software-factory/<suite>.ledger.env` (mode 640, root:<user>), using
+   `suites/example.ledger.env` as the template.
+3. Run `deploy/install.sh` again. It enables the timer when that file exists. To publish right
+   away: `sudo systemctl start software-factory-ledger@<suite>`.
