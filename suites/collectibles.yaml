@@ -1,0 +1,56 @@
+# Collectibles suite. No secrets here: Slack tokens come from the host's env file and GitHub
+# access is the host's `gh` login (machine user fgl-cm-engineer).
+suite: collectibles
+owners:
+  - U0CTQ082760            # Phil: the only one who can start requests and pass gates
+log_channel:
+  id: C0CTETSMQ9K
+  name: factory-log
+data_dir: /home/cm-engineer/factory-data
+repos_dir: /home/cm-engineer/repos      # clones: origin = fork, upstream = FG-CollectShop
+rules_file: suites/collectibles.rules.md
+max_fix_rounds: 3
+poll_minutes: 10
+run_timeout_minutes: 120
+models: {}                # role -> model; empty = Claude Code's default
+
+apps:
+  - key: cm
+    name: Collectibles Manager
+    role_prefix: CM
+    enabled: true
+    channel:
+      id: C0CTL1GKGKC
+      name: collectibles-manager
+    issue_repo: FG-CollectShop/fg-collect-core
+    repos:
+      - name: fg-collect-core
+        upstream: FG-CollectShop/fg-collect-core
+        fork: fgl-cm-engineer/fg-collect-core
+        checks:
+          - test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          - go vet ./...
+          - go test ./...
+      - name: fg-collect-admin
+        upstream: FG-CollectShop/fg-collect-admin
+        fork: fgl-cm-engineer/fg-collect-admin
+        checks:
+          - npm ci --no-audit --no-fund
+          - npx tsc -b --noEmit
+          - npm run build
+
+  # Phase 3: same copy (CT 138); repos and forks to be filled in.
+  - key: tracker
+    name: Market Tracker
+    role_prefix: MT
+    enabled: false
+    channel:
+      id: C0CTL1JSM6E
+      name: market-tracker
+  - key: pregrader
+    name: Pregrader
+    role_prefix: PG
+    enabled: false
+    channel:
+      id: C0CTL1M6SF4
+      name: pregrader

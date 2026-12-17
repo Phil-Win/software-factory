@@ -1,0 +1,22 @@
+# One copy of the factory per suite: software-factory@collectibles.service
+[Unit]
+Description=Software factory (%i)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cm-engineer
+WorkingDirectory=/opt/software-factory
+# Slack tokens (SLACK_APP_TOKEN, SLACK_BOT_TOKEN), written by Phil. Mode 640, root:cm-engineer.
+EnvironmentFile=/etc/software-factory/%i.env
+Environment=PATH=/home/cm-engineer/.local/bin:/home/cm-engineer/bin:/home/cm-engineer/.bun/bin:/usr/local/go/bin:/home/cm-engineer/go/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/opt/software-factory/factory -config suites/%i.yaml -roles roles
+Restart=on-failure
+RestartSec=30
+# Config errors (bad token, wrong channel) exit immediately; don't spin.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Install]
+WantedBy=multi-user.target

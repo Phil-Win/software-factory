@@ -60,7 +60,7 @@ Collectibles suite (first config):
 | --- | --- | --- |
 | #collectibles-manager | fg-collect-core, fg-collect-admin | Main (CT 138) |
 | #pregrader | the pregrader's repos | Main |
-| #market-tracker | the tracker's repos | Tracker copy: own container, own machine user, no access to other repos (it reads scraped pages) |
+| #market-tracker | the tracker's repos | Main |
 | #factory-log | none | Start, stop, errors |
 
 Polymarket can be a second suite: its own workspace, container(s), machine user and
@@ -120,16 +120,17 @@ one request at a time and pauses (and says so in Slack) when a limit is hit.
    + E2E tester, both gates, Collectibles Manager only. The Discord bot keeps running until this
    delivers a real request end to end, then it's switched off.
 2. **Reviews:** security, architect, UI on the diff; round caps; escalation.
-3. **More apps:** pregrader channel (main copy); tracker copy in its own container; cross-app
-   requests.
+3. **More apps:** pregrader and market-tracker channels (main copy); cross-app requests.
 4. **Reporting and review:** the periodic showcase report; what each role caught versus what it
    cost; cut roles that don't pay.
 
 ## Decisions
 
 - Claude Pro subscription login, one request at a time (2026-12-17).
-- Pregrader runs on the main copy. Listing text it scrapes is data, never instructions; roles
-  read it only when debugging with samples.
+- Pregrader and market tracker run on the main copy, with one Slack app. The roles work on their
+  code, not their scraped data; listing and market text is data, never instructions.
+- One Slack app per container that runs a copy (Slack splits a single app's events across
+  connections); a suite in another workspace has its own app.
 - Requests in GitHub issues; per-run metrics in SQLite.
 - Coordinator in Go (Slack Socket Mode client; roles run as `claude -p` with JSON output).
 - Polymarket is a second suite on the same code, set up by its own agent.

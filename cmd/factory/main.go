@@ -1,0 +1,130 @@
+// Command factory runs one copy of the software factory for one suite.
+//
+//	factory -config suites/collectibles.yaml -roles roles
+//
+// Tokens come from the environment (systemd EnvironmentFile): SLACK_APP_TOKEN (xapp-…,
+// Socket Mode) and SLACK_BOT_TOKEN (xoxb-…). GitHub access is the host's `gh` login.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"github.com/Phil-Win/software-factory/internal/claude"
+	"github.com/Phil-Win/software-factory/internal/config"
+	"github.com/Phil-Win/software-factory/internal/factory"
+	"github.com/Phil-Win/software-factory/internal/gh"
+	"github.com/Phil-Win/software-factory/internal/runlog"
+	"github.com/Phil-Win/software-factory/internal/slackbot"
+)
+
+var version = "dev" // set at build time
+
+func main() {
+	cfgPath := flag.String("config", "suites/collectibles.yaml", "suite config")
+	rolesDir := flag.String("roles", "roles", "folder with the role definitions")
+	check := flag.Bool("check", false, "check the config, Slack channels and GitHub labels, then exit")
+	flag.Parse()
+	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
+
+	if err := run(*cfgPath, *rolesDir, *check); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(cfgPath, rolesDir string, checkOnly bool) error {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	roles, err := factory.LoadRoles(rolesDir)
+	if err != nil {
+		return err
+	}
+	rules := ""
+	if cfg.RulesFile != "" {
+		b, err := os.ReadFile(cfg.RulesFile)
+		if err != nil {
+			return fmt.Errorf("rules_file: %w", err)
+		}
+		rules = strings.TrimSpace(string(b))
+	}
+	if os.Getenv("ANTHROPIC_API_KEY") != "" {
+		return fmt.Errorf("ANTHROPIC_API_KEY is set: role runs would bill the API instead of the Claude subscription; unset it")
+	}
+	appTok, botTok := os.Getenv("SLACK_APP_TOKEN"), os.Getenv("SLACK_BOT_TOKEN")
+	if !strings.HasPrefix(appTok, "xapp-") || !strings.HasPrefix(botTok, "xoxb-") {
+		return fmt.Errorf("SLACK_APP_TOKEN (xapp-…) and SLACK_BOT_TOKEN (xoxb-…) must be set")
+	}
+	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	bot := slackbot.New(appTok, botTok)
+	team, err := bot.Auth(ctx)
+	if err != nil {
+		return fmt.Errorf("slack auth: %w", err)
+	}
+	// Refuse to start if a channel ID doesn't match its configured name.
+	chans := append([]config.Channel{cfg.LogChannel}, func() (cs []config.Channel) {
+		for _, a := range cfg.Apps {
+			if a.Enabled {
+				cs = append(cs, a.Channel)
+			}
+		}
+		return
+	}()...)
+	for _, ch := range chans {
+		name, err := bot.ChannelName(ctx, ch.ID)
+		if err != nil {
+			return fmt.Errorf("slack channel %s (%s): %w (is the app invited to it?)", ch.ID, ch.Name, err)
+		}
+		if ch.Name != "" && name != ch.Name {
+			return fmt.Errorf("slack channel %s is #%s, config says #%s", ch.ID, name, ch.Name)
+		}
+	}
+	for _, a := range cfg.Apps {
+		if a.Enabled {
+			if err := gh.EnsureLabels(ctx, a.IssueRepo); err != nil {
+				return fmt.Errorf("labels on %s (the machine user needs Triage): %w", a.IssueRepo, err)
+			}
+		}
+	}
+	log.Printf("factory %s: config ok: suite %s, Slack team %s, %d channels checked", version, cfg.Suite, team, len(chans))
+	if checkOnly {
+		return nil
+	}
+
+	rl, err := runlog.Open(cfg.DataDir, cfg.Suite)
+	if err != nil {
+		return err
+	}
+	defer rl.Close()
+
+	co := factory.New(ctx, cfg, bot, rl, claude.Run, roles, rules)
+	var names []string
+	for _, a := range cfg.Apps {
+		if a.Enabled {
+			names = append(names, "#"+a.Channel.Name)
+		}
+	}
+	_, _ = bot.Post(ctx, slackbot.Message{Channel: cfg.LogChannel.ID, As: "Factory", Icon: ":factory:",
+		Text: fmt.Sprintf("Factory %s up (suite %s). Listening in %s.", version, cfg.Suite, strings.Join(names, ", "))})
+
+	go co.Run(ctx)
+	err = bot.Run(ctx, co)
+	_, _ = bot.Post(context.Background(), slackbot.Message{Channel: cfg.LogChannel.ID, As: "Factory", Icon: ":factory:", Text: "Factory stopping."})
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
