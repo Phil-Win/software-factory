@@ -51,24 +51,40 @@ Principles:
 
 ## Suites and copies
 
-One codebase, one config per suite. Each suite has its own Slack workspace. Inside a suite, each
-app (a repo or an intentionally separated set of repos) gets its own channel.
+**Default topology, per suite:**
 
-Collectibles suite (first config):
-
-| Channel | Repos | Copy |
+| Piece | How many | Notes |
 | --- | --- | --- |
-| #collectibles-manager | fg-collect-core, fg-collect-admin | Main (CT 138) |
-| #pregrader | the pregrader's repos | Main |
-| #market-tracker | the tracker's repos | Main |
-| #factory-log | none | Start, stop, errors |
+| Factory container (the coding server) | **One** | Builds code and opens PRs. No route to, and no credentials for, any production host or data |
+| Slack app | **One**, in the suite's workspace | Posts under each role's name, so roles don't need their own apps |
+| GitHub machine user | **One** | Read-only upstream (Triage for issue labels), pushes only to its forks |
+| Slack channel | **One per app** | An app is a repo, or a set of repos deliberately kept together |
+| The apps' runtimes | **Their own hosts**, as today | Phil's merge plus each app's own deploy is the only path to production |
 
-Polymarket can be a second suite: its own workspace, container(s), machine user and
-`suites/polymarket.yaml`, on the same code. Its owner adds that config.
+So one container writes code; separate containers run it.
+
+**When to add a second copy** (its own container, Slack app and machine user): only when the
+*development loop* for an app needs one of these. Judge by what building and testing the code
+touches, not by what the app does in production. The factory works on code, not on the app's
+live data.
+
+1. **Credentials** the other apps' work shouldn't share, e.g. an API key the tests need to run.
+2. **Untrusted text during development:** tests or tooling that fetch live listings, posts, news or
+   web pages, so injected text could reach a role that can push to every repo in the suite.
+3. **Separate usage limits:** the apps truly need to build in parallel.
+
+Anything that can move money (wallet keys, exchange or trading credentials) never goes on any
+factory host, whatever the copy.
+
+Each copy needs its own Slack app: Slack delivers each Socket Mode event to only one open
+connection, so two copies sharing an app would take each other's events.
+
+Inside a copy, requests from all of its channels share one queue (one at a time on Claude Pro).
+Each request gets its own worktrees, and only its app's repos.
 
 Cross-app requests (e.g. the Collectibles Manager needs market data the tracker lacks): the
-coordinator opens a request in the other app's channel, which then goes through that app's
-own gates.
+coordinator opens a request in the other app's channel, which then goes through that app's own
+gates.
 
 ## Roles
 
