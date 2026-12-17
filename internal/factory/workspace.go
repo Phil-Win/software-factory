@@ -15,8 +15,21 @@ import (
 )
 
 // WorkDir is a request's folder: one git worktree per app repo, side by side.
-func (c *Coordinator) WorkDir(r *Request) string {
-	return filepath.Join(c.cfg.DataDir, "work", fmt.Sprintf("%s-%d", r.App.Key, r.Issue))
+func (c *Coordinator) WorkDir(r *Request) string { return WorkDir(c.cfg.DataDir, r.App.Key, r.Issue) }
+
+// WorkDir is where a request's worktrees and state files live.
+func WorkDir(dataDir, app string, issue int) string {
+	return filepath.Join(dataDir, "work", fmt.Sprintf("%s-%d", app, issue))
+}
+
+// ApprovedAt reads when a request's requirements were approved, if they were.
+func ApprovedAt(dataDir, app string, issue int) (time.Time, bool) {
+	b, err := os.ReadFile(filepath.Join(WorkDir(dataDir, app, issue), "approved"))
+	if err != nil {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(string(b)))
+	return t, err == nil
 }
 
 func (c *Coordinator) repoDir(r *Request, repo config.Repo) string {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/Phil-Win/software-factory/internal/claude"
 	"github.com/Phil-Win/software-factory/internal/config"
+	"github.com/Phil-Win/software-factory/internal/ledger"
 	"github.com/Phil-Win/software-factory/internal/runlog"
 	"github.com/Phil-Win/software-factory/internal/slackbot"
 )
@@ -136,7 +137,7 @@ func TestRequestToMerge(t *testing.T) {
 				return result(RoleBA, baOut{Status: "questions", Message: "1. CSV or JSON? (default CSV)", Title: "Export"}), nil
 			}
 			return result(RoleBA, baOut{Status: "ready", Message: "- export as CSV", Title: "Export",
-				Requirements: "# Export\n\n## Requirements\nR1. There is a feature file."}), nil
+				Requirements: "# Export\n\n## Requirements\nR1. There is a feature file.", Kind: "feature", EstimateHours: 2}), nil
 		case schemaTester:
 			return result(RoleTester, testerOut{Status: "ready", Summary: "1 test",
 				Commands: []TestCommand{{Repo: "app1", Command: "test -f feature.txt"}}}), nil
@@ -210,6 +211,27 @@ func TestRequestToMerge(t *testing.T) {
 			t.Errorf("gh never called with %q", want)
 		}
 	}
+	// The ledger: up-front estimate locked, merged, first pass, and who acted (no text).
+	l, err := ledger.Build(rl.DB(), "test", "dev", time.Now(), ledger.Options{Titles: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.Requests) != 1 {
+		t.Fatalf("ledger requests: %+v", l.Requests)
+	}
+	lr := l.Requests[0]
+	if lr.Status != "merged" || lr.Kind != "feature" || lr.Title != "Export" || lr.DeliveredHours != 2 || lr.EstimateSource != "upfront" ||
+		lr.EstimateFinal == nil || *lr.EstimateFinal != 3 || !lr.FirstPass || lr.ApprovedAt == "" || lr.MergedAt == "" || lr.FirstPRAt == "" {
+		t.Fatalf("ledger row: %+v", lr)
+	}
+	// request, answer ("defaults"), approve, retry; the non-owner's mention and click don't count.
+	if lr.OwnerTouches == nil || *lr.OwnerTouches != 4 || lr.Retries != 1 || lr.Spend.Runs != 6 || lr.ByPhase["requirements"].Runs != 2 {
+		t.Fatalf("ledger touches/spend: touches=%v retries=%d spend=%+v phases=%+v", lr.OwnerTouches, lr.Retries, lr.Spend, lr.ByPhase)
+	}
+	if md := ledger.Markdown(l); !strings.Contains(md, "[Export](https://github.com/o/app1/issues/7)") {
+		t.Fatalf("DELIVERED.md:\n%s", md)
+	}
+
 	errs := 0
 	for _, p := range fs.posts {
 		if strings.HasPrefix(p.Text, "ERR") {

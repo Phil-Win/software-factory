@@ -73,7 +73,31 @@ Starts, stops and errors also go to `#factory-log`.
 
 ## Run log (SQLite)
 
-`runs`: one row per role run: tokens (input, output, cache), API-equivalent cost, duration,
-turns, permission denials, errors. `estimates`: the business analyst's hand-built hours per
-request. `checks`: every check round. `prs`, `sessions`: bookkeeping. Append-only; it's the record
-the periodic report is built from.
+| Table | One row per |
+| --- | --- |
+| `runs` | Role run: tokens (input, output, cache), API-equivalent cost, duration, turns, permission denials, errors |
+| `requests` | Request: title, kind (feature / fix / rework / chore, set by the business analyst), the up-front estimate (locked at approval), when it was opened, approved, first PR'd and merged |
+| `events` | Time someone acted on a request (request, answer, approve, changes, note, review, retry) and each stage change. Kind and time only, never message text |
+| `estimates` | Request: the business analyst's post-build estimate, made with the diff in view |
+| `checks` | Check round |
+| `prs`, `sessions` | Bookkeeping |
+
+Append-only; never delete it. It's the history the ledger is built from.
+
+## Ledger export
+
+```bash
+factory export -config /etc/software-factory/<suite>.yaml -out <dir> [-titles=false] [-backfill]
+```
+
+Run it as the suite's user. It writes two files:
+
+- `<dir>/ledger.json`: one row per request (delivered hours, spend by phase and role, fix rounds,
+  revisions, first pass, the times you acted, lead and wait times), monthly totals (API-equivalent
+  $ per delivered hour, rework share, first-pass rate) and daily usage by app and role. The
+  definitions are in the file's `method`.
+- `<dir>/DELIVERED.md`: the same as a patch log people read.
+
+It's safe while the factory runs. `-titles=false` leaves out titles and links, for a public sink.
+`-backfill` (once, needs `gh`) adds rows for requests from before the ledger existed, taken from the
+GitHub issue, the PRs' merge times and the approval file.

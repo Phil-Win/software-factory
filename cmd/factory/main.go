@@ -1,6 +1,7 @@
 // Command factory runs one copy of the software factory for one suite.
 //
 //	factory -config /etc/software-factory/<suite>.yaml -roles roles
+//	factory export -config /etc/software-factory/<suite>.yaml -out <dir>   (the ledger; see export.go)
 //
 // The suite config (and its rules file) is private to each suite and lives on the host, not in
 // this repo; suites/example.yaml shows the format.
@@ -30,6 +31,13 @@ import (
 var version = "dev" // set at build time
 
 func main() {
+	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
+	if len(os.Args) > 1 && os.Args[1] == "export" {
+		if err := runExport(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	cfgPath := flag.String("config", "", "suite config, e.g. /etc/software-factory/<suite>.yaml")
 	rolesDir := flag.String("roles", "roles", "folder with the role definitions")
 	check := flag.Bool("check", false, "check the config, Slack channels and GitHub labels, then exit")
