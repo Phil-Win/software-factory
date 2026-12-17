@@ -1,0 +1,41 @@
+# Example suite config. Real configs are private to each suite (keep them in the suite's own
+# private repo) and are installed on the host as /etc/software-factory/<suite>.yaml.
+# No secrets here: Slack tokens go in /etc/software-factory/<suite>.env, GitHub access is the
+# host user's `gh` login (the suite's machine user).
+suite: example
+owners:
+  - U0000000000            # Slack member IDs (in this workspace) that may start requests and pass gates
+log_channel:
+  id: C0000000000
+  name: factory-log         # checked against Slack at startup
+data_dir: /home/factory/factory-data     # SQLite run log and per-request worktrees
+repos_dir: /home/factory/repos           # clones: origin = the machine user's fork, upstream = upstream
+rules_file: example.rules.md             # relative to this file
+max_fix_rounds: 3
+poll_minutes: 10
+run_timeout_minutes: 120
+models: {}                  # role -> model; empty = Claude Code's default
+
+apps:
+  - key: shop
+    name: Shop
+    role_prefix: SH         # posts as "SH Business Analyst", ...
+    enabled: true
+    channel:
+      id: C0000000001
+      name: shop
+    issue_repo: example-org/shop-api   # where request issues live
+    repos:                              # the first repo holds docs/changes/
+      - name: shop-api
+        upstream: example-org/shop-api
+        fork: example-machine-user/shop-api
+        checks:
+          - test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          - go vet ./...
+          - go test ./...
+      - name: shop-web
+        upstream: example-org/shop-web
+        fork: example-machine-user/shop-web
+        checks:
+          - npm ci --no-audit --no-fund
+          - npm run build

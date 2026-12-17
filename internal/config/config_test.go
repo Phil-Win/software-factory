@@ -7,23 +7,29 @@ import (
 	"testing"
 )
 
-func TestLoadCollectibles(t *testing.T) {
-	c, err := Load("../../suites/collectibles.yaml")
+func TestLoadExample(t *testing.T) {
+	c, err := Load("../../suites/example.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.IsOwner("U0CUEHA3ECQ") || c.IsOwner("U999") {
+	if !c.IsOwner("U0000000000") || c.IsOwner("U999") {
 		t.Fatal("owners")
 	}
-	a := c.AppByChannel("C0CTL1GKGKC")
-	if a == nil || a.Key != "cm" || len(a.Repos) != 2 || a.Repos[0].Name != "fg-collect-core" {
-		t.Fatalf("cm app: %+v", a)
+	a := c.AppByChannel("C0000000001")
+	if a == nil || a.Key != "shop" || len(a.Repos) != 2 || a.Repos[0].Name != "shop-api" {
+		t.Fatalf("shop app: %+v", a)
 	}
-	if c.AppByChannel("C0CTL1JSM6E") != nil {
-		t.Fatal("disabled tracker app should not match")
+	if c.AppByChannel("C0000000000") != nil {
+		t.Fatal("the log channel is not an app")
 	}
 	if c.LogChannel.Name != "factory-log" || c.MaxFixRounds != 3 {
 		t.Fatalf("defaults: %+v", c)
+	}
+	if c.RulesFile != "../../suites/example.rules.md" {
+		t.Fatalf("rules_file should resolve next to the config: %q", c.RulesFile)
+	}
+	if _, err := os.Stat(c.RulesFile); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -1,6 +1,9 @@
 // Command factory runs one copy of the software factory for one suite.
 //
-//	factory -config suites/collectibles.yaml -roles roles
+//	factory -config /etc/software-factory/<suite>.yaml -roles roles
+//
+// The suite config (and its rules file) is private to each suite and lives on the host, not in
+// this repo; suites/example.yaml shows the format.
 //
 // Tokens come from the environment (systemd EnvironmentFile): SLACK_APP_TOKEN (xapp-…,
 // Socket Mode) and SLACK_BOT_TOKEN (xoxb-…). GitHub access is the host's `gh` login.
@@ -27,7 +30,7 @@ import (
 var version = "dev" // set at build time
 
 func main() {
-	cfgPath := flag.String("config", "suites/collectibles.yaml", "suite config")
+	cfgPath := flag.String("config", "", "suite config, e.g. /etc/software-factory/<suite>.yaml")
 	rolesDir := flag.String("roles", "roles", "folder with the role definitions")
 	check := flag.Bool("check", false, "check the config, Slack channels and GitHub labels, then exit")
 	flag.Parse()
@@ -39,6 +42,12 @@ func main() {
 }
 
 func run(cfgPath, rolesDir string, checkOnly bool) error {
+	if cfgPath == "" {
+		return fmt.Errorf("-config is required")
+	}
+	if os.Geteuid() == 0 {
+		return fmt.Errorf("refusing to run as root: run as the suite's own user (see deploy/install.sh)")
+	}
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return err
