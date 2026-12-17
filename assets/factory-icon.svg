@@ -1,17 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512"><title>Software Factory</title>
-<rect width="512" height="512" fill="#F59E0B"/>
-<g fill="#FFFFFF">
-  <circle cx="414" cy="86" r="26"/>
-  <circle cx="452" cy="50" r="18"/>
-  <circle cx="480" cy="24" r="12"/>
-</g>
-<polygon fill="#0E2340" points="56,456 56,236 160,300 160,236 264,300 264,236 360,296 372,296 372,118 432,118 432,296 456,296 456,456"/>
-<rect x="372" y="146" width="60" height="16" fill="#F59E0B"/>
-<g fill="#FFFFFF">
-  <rect x="84" y="340" width="52" height="52" rx="4"/>
-  <rect x="186" y="340" width="52" height="52" rx="4"/>
-  <rect x="288" y="340" width="52" height="52" rx="4"/>
-  <rect x="384" y="340" width="40" height="52" rx="4"/>
-</g>
-<rect x="56" y="420" width="400" height="12" fill="#F59E0B"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512"><title>Software Factory</title><rect width="512" height="512" fill="#0E2340"/><g transform="translate(73.6 132.3) scale(5.7)"><circle cx="52.6" cy="-19.2" r="2.4" fill="#F59E0B"/><circle cx="56.6" cy="-20.6" r="1.5" fill="#F59E0B"/><rect x="12" y="2" width="40" height="60" rx="6" fill="#FFFFFF"/><rect x="12" y="2" width="40" height="10" fill="#FFFFFF"/><polygon fill="#FFFFFF" points="12,7 12,-5 25,2 25,-5 38,2 41,2 41,-19 48,-19 48,2 52,2 52,7"/><rect x="41" y="-16" width="7" height="2.2" fill="#F59E0B"/><rect x="17" y="7" width="30" height="10" rx="2" fill="#B45309"/><rect x="17" y="21" width="30" height="36" rx="2" fill="#0E2340"/><rect x="19.5" y="27" width="5" height="24" fill="#FFFFFF"/><rect x="19.5" y="27" width="12" height="5" fill="#FFFFFF"/><rect x="19.5" y="37.08" width="9.6" height="4.5" fill="#FFFFFF"/><rect x="32.5" y="27" width="12" height="5" fill="#FFFFFF"/><rect x="32.5" y="27" width="5" height="24" fill="#FFFFFF"/><rect x="32.5" y="46" width="12" height="5" fill="#FFFFFF"/><rect x="39.5" y="38.52" width="5" height="12.48" fill="#FFFFFF"/><rect x="38.5" y="38.52" width="6" height="5" fill="#FFFFFF"/></g></svg>
