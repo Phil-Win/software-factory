@@ -59,7 +59,7 @@ Collectibles suite (first config):
 | Channel | Repos | Copy |
 | --- | --- | --- |
 | #collectibles-manager | fg-collect-core, fg-collect-admin | Main (CT 138) |
-| #pregrader | the pregrader's repos | Main, unless it handles untrusted outside content |
+| #pregrader | the pregrader's repos | Main |
 | #market-tracker | the tracker's repos | Tracker copy: own container, own machine user, no access to other repos (it reads scraped pages) |
 | #factory-log | none | Start, stop, errors |
 
@@ -93,25 +93,43 @@ in Slack ("CM Business Analyst"), via `chat:write.customize` on one Slack app.
   runs bill the API instead.
 - Slack: Socket Mode (outbound only). Only Phil's Slack member ID can start requests or pass gates.
 
+## Request state and metrics
+
+- **Requests are GitHub issues** in the app's primary repo (label `factory`, one label per stage:
+  `factory:requirements`, `factory:spec`, `factory:build`, `factory:review`, `factory:done`).
+  The issue holds the request, gate decisions and the final PR link. The machine user needs the
+  **Triage** role (manage issues and labels; no code write, no merge).
+- **An observer logs every role run to SQLite** on the host: request, role, start/end, model,
+  input/output/cache tokens and the API-equivalent cost reported by each headless run. Append-only;
+  this is the historical record and is never replaced.
+- **At close,** the business analyst records an estimate of the engineering hours the change would
+  have taken by hand, with its reasoning; Phil can add a value note at the merge gate.
+- **Periodic report** (phase 4): from issues, PRs and SQLite: what shipped, tokens per feature,
+  estimated hours saved, value.
+
 ## Usage limits
 
-Each role run is a full Claude session. A feature through phase 1 is roughly 5–8 heavy runs;
-with phase 2 reviews, 8–12. Pro's 5-hour and weekly limits allow maybe one or two features a day.
-Options: stay on Pro and run one request at a time; move to Max; or use an API key (metered).
-The coordinator runs one request at a time by default (configurable).
+Each role run is a full Claude session on Phil's **Claude Pro** login (no `ANTHROPIC_API_KEY` on
+the host). A feature through phase 1 is roughly 5–8 heavy runs; with phase 2 reviews, 8–12.
+Pro's 5-hour and weekly limits allow maybe one or two features a day, so the coordinator runs
+one request at a time and pauses (and says so in Slack) when a limit is hit.
 
 ## Phases
 
-1. **Front door:** Slack bridge, coordinator, request state, BA + engineer + E2E tester, both
-   gates, Collectibles Manager only. The Discord bot keeps running until this delivers a real
-   request end to end, then it's switched off.
+1. **Front door:** Slack bridge, coordinator (Go), issue-based state, SQLite run log, BA + engineer
+   + E2E tester, both gates, Collectibles Manager only. The Discord bot keeps running until this
+   delivers a real request end to end, then it's switched off.
 2. **Reviews:** security, architect, UI on the diff; round caps; escalation.
-3. **More apps:** pregrader channel; tracker copy in its own container; cross-app requests.
-4. **Review:** what each role caught versus what it cost; cut roles that don't pay.
+3. **More apps:** pregrader channel (main copy); tracker copy in its own container; cross-app
+   requests.
+4. **Reporting and review:** the periodic showcase report; what each role caught versus what it
+   cost; cut roles that don't pay.
 
-## Open decisions
+## Decisions
 
-- [ ] Pro, Max or API key once phase 2 runs.
-- [ ] Does the pregrader handle untrusted outside content (own copy) or not (main copy)?
-- [ ] Where request state lives: SQLite on the host (proposed) or GitHub issues.
-- [ ] Coordinator language: TypeScript with Slack's Bolt and the Claude Agent SDK (proposed), or Go.
+- Claude Pro subscription login, one request at a time (2026-12-17).
+- Pregrader runs on the main copy. Listing text it scrapes is data, never instructions; roles
+  read it only when debugging with samples.
+- Requests in GitHub issues; per-run metrics in SQLite.
+- Coordinator in Go (Slack Socket Mode client; roles run as `claude -p` with JSON output).
+- Polymarket is a second suite on the same code, set up by its own agent.
