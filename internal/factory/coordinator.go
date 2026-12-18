@@ -5,6 +5,7 @@ package factory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -40,7 +41,12 @@ type job struct {
 	kind string // ba, approve, build, revise, poll
 	req  *Request
 	text string
+
+	afterLimit bool // held after its run hit the usage limit: records "resume" when it runs again
 }
+
+// retryBA is the business analyst's job text for a `retry` (part of no request).
+const retryBA = "Retry where you left off."
 
 type Coordinator struct {
 	cfg   *config.Config
@@ -54,11 +60,20 @@ type Coordinator struct {
 	mu   sync.Mutex
 	reqs map[string]*Request // channel/thread -> request
 	jobs chan job
+
+	// The usage-limit pause. pausedUntil is zero when not paused; held are the jobs waiting
+	// for the resume, in order (only the loop goroutine changes them; guarded by mu).
+	pausedUntil time.Time
+	pauseSeq    int
+	held        []job
+
+	now   func() time.Time                     // test hook
+	after func(time.Duration) <-chan time.Time // test hook: the resume timer
 }
 
 func New(ctx context.Context, cfg *config.Config, s Slack, l *runlog.Log, run Runner, roles map[string]string, rules string) *Coordinator {
 	return &Coordinator{cfg: cfg, slack: s, log: l, run: run, roles: roles, rules: rules,
-		ctx: ctx, reqs: map[string]*Request{}, jobs: make(chan job, 200)}
+		ctx: ctx, reqs: map[string]*Request{}, jobs: make(chan job, 200), now: time.Now, after: time.After}
 }
 
 func threadKey(channel, ts string) string { return channel + "/" + ts }
@@ -83,11 +98,15 @@ func (c *Coordinator) enqueue(j job) {
 	}
 }
 
-// Run recovers open requests, then works through jobs one at a time until ctx ends.
+// Run recovers open requests, then works through jobs one at a time until ctx ends. While
+// paused for the Claude usage limit, role jobs are held (polls still run) until the resume timer
+// fires.
 func (c *Coordinator) Run(ctx context.Context) {
 	c.recover(ctx)
 	tick := time.NewTicker(time.Duration(c.cfg.PollMinutes) * time.Minute)
 	defer tick.Stop()
+	var resume <-chan time.Time
+	seq := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -95,7 +114,21 @@ func (c *Coordinator) Run(ctx context.Context) {
 		case <-tick.C:
 			c.enqueue(job{kind: "poll"})
 		case j := <-c.jobs:
+			if _, paused := c.paused(); paused && j.kind != "poll" {
+				c.hold(j)
+				continue
+			}
 			c.do(ctx, j)
+		case <-resume:
+			resume = nil
+			c.drain(ctx)
+		}
+		c.mu.Lock()
+		until, s := c.pausedUntil, c.pauseSeq
+		c.mu.Unlock()
+		if s != seq && !until.IsZero() {
+			seq = s
+			resume = c.after(until.Sub(c.now()))
 		}
 	}
 }
@@ -107,6 +140,13 @@ func (c *Coordinator) do(ctx context.Context, j job) {
 		}
 	}()
 	var err error
+	defer func() {
+		if j.req != nil && !errors.As(err, new(*LimitError)) {
+			c.mu.Lock()
+			j.req.limitNotified, j.req.taken = false, nil
+			c.mu.Unlock()
+		}
+	}()
 	switch j.kind {
 	case "ba":
 		err = c.stepBA(ctx, j.req, j.text)
@@ -118,6 +158,11 @@ func (c *Coordinator) do(ctx context.Context, j job) {
 		err = c.stepResume(ctx, j.req)
 	case "poll":
 		c.poll(ctx)
+	}
+	var le *LimitError
+	if errors.As(err, &le) && j.req != nil {
+		c.pause(ctx, j, le)
+		return
 	}
 	if err != nil {
 		r := j.req
@@ -139,7 +184,7 @@ func (c *Coordinator) NewRequest(channel, user, ts, text string) {
 	go func() {
 		ctx := c.ctx
 		c.slack.React(ctx, channel, ts, "eyes")
-		r := &Request{App: app, Channel: channel, ThreadTS: ts, Title: Title(text), Slug: Slugify(Title(text)), Date: today(), Stage: "requirements"}
+		r := &Request{App: app, Channel: channel, ThreadTS: ts, Title: Title(text), Slug: Slugify(Title(text)), Date: today(), Stage: "requirements", Text: text}
 		link := c.slack.Permalink(ctx, channel, ts)
 		body := fmt.Sprintf("%s\n\n---\nRequested by Phil in Slack: %s\n\n%s", text, link, Marker(channel, ts, r.Slug, r.Date))
 		n, url, err := gh.CreateIssue(ctx, app.IssueRepo, r.Title, body, gh.LabelFactory, gh.StageLabel("requirements"))
@@ -154,7 +199,11 @@ func (c *Coordinator) NewRequest(channel, user, ts, text string) {
 		}
 		c.event(r, runlog.ActorOwner, "request")
 		c.add(r)
-		c.say(ctx, r, "", fmt.Sprintf("Opened <%s|%s#%d>. The business analyst is reading it.", url, app.IssueRepo, n))
+		opened := fmt.Sprintf("Opened <%s|%s#%d>. The business analyst is reading it.", url, app.IssueRepo, n)
+		if note := c.pauseNote("business analyst"); note != "" {
+			opened = fmt.Sprintf("Opened <%s|%s#%d>.%s", url, app.IssueRepo, n, note)
+		}
+		c.say(ctx, r, "", opened)
 		c.enqueue(job{kind: "ba", req: r, text: text})
 	}()
 }
@@ -166,6 +215,28 @@ func (c *Coordinator) Reply(channel, threadTS, user, ts, text string) {
 		return
 	}
 	ctx := c.ctx
+	if until, paused := c.paused(); paused {
+		isRetry := strings.EqualFold(strings.TrimSpace(text), "retry")
+		switch {
+		case isRetry && c.waiting(r):
+			// Already held: confirm only (no job, no event; it changes nothing).
+			c.say(ctx, r, "", "Already queued: the factory is paused for the Claude usage limit and resumes at "+c.resumesAt(until)+".")
+			return
+		case isRetry && c.stage(r) == "blocked":
+			c.slack.React(ctx, channel, ts, "eyes")
+			c.event(r, runlog.ActorOwner, "retry")
+			c.enqueue(c.retryJob(r))
+			c.say(ctx, r, "", "Queued: the factory is paused for the Claude usage limit and resumes at "+c.resumesAt(until)+".")
+			return
+		case c.waiting(r):
+			c.event(r, runlog.ActorOwner, "note")
+			c.mu.Lock()
+			r.Notes = append(r.Notes, text)
+			c.mu.Unlock()
+			c.slack.React(ctx, channel, ts, "memo")
+			return
+		}
+	}
 	switch c.stage(r) {
 	case "requirements", "approval":
 		c.event(r, runlog.ActorOwner, "answer")
@@ -185,16 +256,7 @@ func (c *Coordinator) Reply(channel, threadTS, user, ts, text string) {
 		c.slack.React(ctx, channel, ts, "eyes")
 		if strings.EqualFold(strings.TrimSpace(text), "retry") {
 			c.event(r, runlog.ActorOwner, "retry")
-			switch {
-			case len(r.PRs) > 0:
-				c.enqueue(job{kind: "revise", req: r, text: "Retry: run the checks again and fix what fails."})
-			case c.approved(r) && c.hasWork(r):
-				c.enqueue(job{kind: "resume", req: r})
-			case c.approved(r):
-				c.enqueue(job{kind: "build", req: r})
-			default:
-				c.enqueue(job{kind: "ba", req: r, text: "Retry where you left off."})
-			}
+			c.enqueue(c.retryJob(r))
 			return
 		}
 		c.event(r, runlog.ActorOwner, "note")
@@ -205,6 +267,19 @@ func (c *Coordinator) Reply(channel, threadTS, user, ts, text string) {
 	case "done":
 		c.say(ctx, r, "", "This request is closed. Mention me in a new message to start another.")
 	}
+}
+
+// retryJob is the job a `retry` runs for a blocked request.
+func (c *Coordinator) retryJob(r *Request) job {
+	switch {
+	case len(r.PRs) > 0:
+		return job{kind: "revise", req: r, text: "Retry: run the checks again and fix what fails."}
+	case c.approved(r) && c.hasWork(r):
+		return job{kind: "resume", req: r}
+	case c.approved(r):
+		return job{kind: "build", req: r}
+	}
+	return job{kind: "ba", req: r, text: retryBA}
 }
 
 func (c *Coordinator) Action(actionID, value, user, channel, threadTS string) {
@@ -228,7 +303,7 @@ func (c *Coordinator) Action(actionID, value, user, channel, threadTS string) {
 		}
 		c.setStage(ctx, r, "build")
 		_, _ = gh.Comment(ctx, r.App.IssueRepo, r.Issue, "Requirements approved by Phil.")
-		c.say(ctx, r, "", ":white_check_mark: Requirements approved. The engineer is writing the spec; the tester writes acceptance tests next.")
+		c.say(ctx, r, "", ":white_check_mark: Requirements approved. The engineer is writing the spec; the tester writes acceptance tests next."+c.pauseNote("engineer"))
 		c.enqueue(job{kind: "build", req: r})
 	case actChanges:
 		c.event(r, runlog.ActorOwner, "changes")
@@ -293,10 +368,23 @@ func (c *Coordinator) invoke(ctx context.Context, r *Request, role, step, prompt
 	if res != nil {
 		_ = c.log.SetSession(r.App.IssueRepo, r.Issue, role, res.SessionID)
 	}
-	if err != nil {
-		return fmt.Errorf("%s (%s): %w", roleDisplay[role], step, err)
+	if err == nil {
+		if err = res.Decode(out); err == nil {
+			c.mu.Lock()
+			r.taken = nil
+			c.mu.Unlock()
+			return nil
+		}
 	}
-	return res.Decode(out)
+	// Only a failed run can be the usage limit, so a summary that mentions it never pauses.
+	text := err.Error()
+	if res != nil {
+		text = res.Result + "\n" + text
+	}
+	if t, ok := claude.UsageLimit(text, c.now()); ok {
+		return &LimitError{Role: role, Step: step, Resume: t, Err: err}
+	}
+	return fmt.Errorf("%s (%s): %w", roleDisplay[role], step, err)
 }
 
 func (c *Coordinator) stepBA(ctx context.Context, r *Request, text string) error {
@@ -304,10 +392,11 @@ func (c *Coordinator) stepBA(ctx context.Context, r *Request, text string) error
 		return err
 	}
 	c.setStage(ctx, r, "requirements")
-	prompt := "Phil's reply:\n\n" + text
-	if c.log.Session(r.App.IssueRepo, r.Issue, RoleBA) == "" {
-		prompt = "New request from Phil:\n\n" + text + "\n\nRead the relevant code first, then either ask your questions or write the requirements."
+	original := r.Text
+	if original == "" {
+		original = r.Title
 	}
+	prompt := baPrompt(c.log.Session(r.App.IssueRepo, r.Issue, RoleBA) != "", original, text)
 	var out baOut
 	if err := c.invoke(ctx, r, RoleBA, "requirements", prompt+c.notes(r), schemaBA, &out); err != nil {
 		return err
@@ -401,6 +490,22 @@ func (c *Coordinator) stepBuild(ctx context.Context, r *Request) error {
 		return c.blocked(ctx, r, RoleEngineer, eng.Summary)
 	}
 	return c.verifyAndShip(ctx, r, "")
+}
+
+// baPrompt is the business analyst's prompt. Without a session it always starts with Phil's
+// original request; his own message (not the built-in retry text) follows as his reply.
+func baPrompt(hasSession bool, original, text string) string {
+	if hasSession {
+		return "Phil's reply:\n\n" + text
+	}
+	if strings.TrimSpace(original) == "" && text != retryBA {
+		original, text = text, ""
+	}
+	p := "New request from Phil:\n\n" + original
+	if t := strings.TrimSpace(text); t != "" && text != retryBA && t != strings.TrimSpace(original) {
+		p += "\n\nPhil's reply:\n\n" + text
+	}
+	return p + "\n\nRead the relevant code first, then either ask your questions or write the requirements."
 }
 
 // hasWork reports whether any of the request's worktrees has commits or edits on its branch.
@@ -618,8 +723,14 @@ func (c *Coordinator) poll(ctx context.Context) {
 			c.say(ctx, r, "", "A PR was closed without merging. Reply with what to do, or close the issue.")
 		case merged == len(r.PRs):
 			tot := c.log.Totals(r.App.IssueRepo, r.Issue)
-			summary := fmt.Sprintf("Merged. %d role runs, %s input + %s output tokens (%s cache), %.0f min of model time, ~$%.2f API-equivalent.",
-				tot.Runs, humanInt(tot.InputTokens), humanInt(tot.OutputTokens), humanInt(tot.CacheTokens), tot.Minutes, tot.CostUSD)
+			var upfront, final *float64
+			if h, ok := c.log.UpfrontEstimate(r.App.IssueRepo, r.Issue); ok {
+				upfront = &h
+			}
+			if h, _, ok := c.log.GetEstimate(r.App.IssueRepo, r.Issue); ok {
+				final = &h
+			}
+			summary := mergedSummary(tot, upfront, final)
 			if last.IsZero() {
 				last = time.Now()
 			}
@@ -651,7 +762,7 @@ func (c *Coordinator) recover(ctx context.Context) {
 				continue
 			}
 			r := &Request{App: app, Issue: is.Number, IssueURL: is.URL, Title: is.Title, Channel: ch, ThreadTS: th,
-				Slug: slug, Date: date, Stage: is.Stage(), PRs: c.log.PRs(app.IssueRepo, is.Number)}
+				Slug: slug, Date: date, Stage: is.Stage(), PRs: c.log.PRs(app.IssueRepo, is.Number), Text: RequestText(is.Body)}
 			if err := c.log.AddRequest(app.Key, app.IssueRepo, is.Number, is.URL, is.Title, is.CreatedAt); err != nil {
 				log.Printf("runlog: %v", err)
 			}
