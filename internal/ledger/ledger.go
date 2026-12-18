@@ -290,12 +290,8 @@ func Build(db *sql.DB, suite, engine string, now time.Time, o Options) (*Ledger,
 	l := &Ledger{SchemaVersion: SchemaVersion, GeneratedAt: now.UTC().Format(time.RFC3339), Suite: suite, Engine: engine, Method: method}
 	for _, k := range order {
 		r := reqs[k]
-		switch {
-		case r.EstimateUpfront != nil:
-			r.EstimateSource = "upfront"
-		case r.EstimateFinal != nil:
-			r.EstimateSource = "final"
-		}
+		hours, src := DeliveredHours(r.EstimateUpfront, r.EstimateFinal)
+		r.EstimateSource = src
 		if evs, ok := events[k]; ok {
 			n := 0
 			for _, e := range evs {
@@ -311,11 +307,7 @@ func Build(db *sql.DB, suite, engine string, now time.Time, o Options) (*Ledger,
 			r.ReviewWaitHours = since(lastBefore(evs, "stage:pr", parse(r.MergedAt)), parse(r.MergedAt))
 		}
 		if r.Status == "merged" {
-			if r.EstimateUpfront != nil {
-				r.DeliveredHours = *r.EstimateUpfront
-			} else if r.EstimateFinal != nil {
-				r.DeliveredHours = *r.EstimateFinal
-			}
+			r.DeliveredHours = hours
 			r.FirstPass = r.ByPhase["fix"].Runs == 0 && r.ByPhase["revision"].Runs == 0
 			r.LeadHours = since(parse(r.CreatedAt), parse(r.MergedAt))
 			mk := parse(r.MergedAt).UTC().Format("2006-01")
@@ -373,6 +365,19 @@ func Build(db *sql.DB, suite, engine string, now time.Time, o Options) (*Ledger,
 		return a.Role < b.Role
 	})
 	return l, nil
+}
+
+// DeliveredHours is the hours a merged request counts for: the up-front estimate when there is
+// one (> 0), otherwise the post-build estimate (> 0). source is "upfront", "final" or "".
+// The coordinator's Merged message uses it too, so the two can't disagree.
+func DeliveredHours(upfront, final *float64) (hours float64, source string) {
+	switch {
+	case upfront != nil && *upfront > 0:
+		return *upfront, "upfront"
+	case final != nil && *final > 0:
+		return *final, "final"
+	}
+	return 0, ""
 }
 
 // phase sorts a run into requirements, build, fix or revision.

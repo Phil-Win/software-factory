@@ -36,3 +36,26 @@ func TestTitleStripsSlackLinks(t *testing.T) {
 		t.Fatalf("Title = %q", got)
 	}
 }
+
+// R2, R19: the original request text comes back from the issue body after a restart.
+func TestRequestText(t *testing.T) {
+	footer := func(nl string) string {
+		return nl + nl + "---" + nl + "Requested by Phil in Slack: https://slack/x" + nl + nl +
+			Marker("C1", "100.1", "add-an-export", "2026-12-17")
+	}
+	cases := []struct{ name, body, want string }{
+		{"plain", "Add an export\n\nCSV please." + footer("\n"), "Add an export\n\nCSV please."},
+		{"a --- inside the request is kept", "Add an export\n\nDetails:\n---\nkeep the old flag\n---\nmore" + footer("\n"),
+			"Add an export\n\nDetails:\n---\nkeep the old flag\n---\nmore"},
+		{"CRLF endings", "Add an export\r\n\r\nCSV please." + footer("\r\n"), "Add an export\n\nCSV please."},
+		{"no footer: marker stripped", "Add an export\n\n" + Marker("C1", "100.1", "add-an-export", "2026-12-17"), "Add an export"},
+		{"surrounding space trimmed", "  \n Add an export  \n" + footer("\n"), "Add an export"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := RequestText(tc.body); got != tc.want {
+				t.Fatalf("RequestText = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

@@ -21,10 +21,37 @@ its own config, rules and host details in its own private repo; this page is the
    `factory:pr`), and posts the links with usage so far. Thread replies now are PR feedback: the
    engineer revises and the PR updates.
 7. When every PR is merged (checked every `poll_minutes`): stage `factory:done`, the issue closes
-   with the totals. Merging deploys.
+   with the totals. The Merged message gives the business analyst's estimate of the hours by hand
+   (the same figure the ledger counts as `delivered_hours`: the up-front estimate, else the
+   post-build one) and the API-equivalent $ per estimated hour. Merging deploys.
 
 While a step runs, Phil's replies are saved as notes for the next step. When blocked, reply with
 guidance, then `retry`.
+
+If the business analyst's first step fails before it has a session (for example while preparing
+the worktrees), `retry` still hands it the original request: kept in memory, or read back from the
+issue body (the text above the `---` footer) after a restart.
+
+### Claude usage limit
+
+When a role run fails because the Claude usage limit was reached, the factory **pauses** instead of
+blocking the request. It recognises the run's result or error text (`usage limit reached`,
+`You've hit your limit · resets …`, `<n>-hour limit reached ∙ resets …`, `…|<unix-seconds>`).
+Any other failure blocks as before.
+
+- **Resume time:** the reset time Claude gives plus 1 minute (a Unix time, or a clock time with an
+  optional zone, meaning its next occurrence; host time without a zone). If no time can be read, or
+  it is in the past or more than 7 days away, 1 hour from now.
+- **Posts:** one in the request's thread and one in the log channel, with the waiting step and the
+  resume time. The request keeps its stage; there's no warning and nothing to do.
+- **While paused** no role run starts. The interrupted job and every job queued meanwhile wait in
+  order (the interrupted one first). Merge polling keeps running. `retry` on a waiting request is
+  confirmed, not doubled; `retry` on a blocked request is queued; other replies on a waiting request
+  become notes for its run. New requests still open their issue and approvals still work; their
+  confirmations give the resume time.
+- **Resume:** at the resume time the factory posts a "Resumed" line in the log channel and runs the
+  waiting jobs. A run that hits the limit again extends the pause (no second thread post).
+- The pause isn't kept across a restart: waiting jobs are lost, as the queue always is.
 
 Work products go in the PR: `docs/changes/<date>-<slug>/requirements.md`, `spec.md`, `tests.md`.
 
@@ -89,7 +116,7 @@ Starts, stops and errors also go to `#factory-log`.
 | --- | --- |
 | `runs` | Role run: tokens (input, output, cache), API-equivalent cost, duration, turns, permission denials, errors |
 | `requests` | Request: title, kind (feature / fix / rework / chore, set by the business analyst), the up-front estimate (locked at approval), when it was opened, approved, first PR'd and merged |
-| `events` | Time someone acted on a request (request, answer, approve, changes, note, review, retry) and each stage change. Kind and time only, never message text |
+| `events` | Time someone acted on a request (actor `owner`: request, answer, approve, changes, note, review, retry) and what the factory did (actor `factory`: each `stage:<stage>` change, `usage-limit` when a run of the request hit the Claude usage limit, `resume` when its job ran again). Kind and time only, never message text. Factory events never count as owner touches or retries |
 | `estimates` | Request: the business analyst's post-build estimate, made with the diff in view |
 | `checks` | Check round |
 | `prs`, `sessions` | Bookkeeping |

@@ -1,6 +1,7 @@
 package runlog
 
 import (
+	"database/sql"
 	"time"
 )
 
@@ -38,7 +39,7 @@ CREATE INDEX IF NOT EXISTS events_issue ON events(issue_repo, issue);
 // Actors for Event.
 const (
 	ActorOwner   = "owner"   // a person: request, answer, approve, changes, note, review, retry
-	ActorFactory = "factory" // the coordinator: stage:<stage>
+	ActorFactory = "factory" // the coordinator: stage:<stage>, usage-limit (a run hit the Claude usage limit), resume
 )
 
 // AddRequest records a new request. It keeps an existing row (a restart re-adds open requests).
@@ -59,6 +60,15 @@ func (l *Log) Plan(issueRepo string, issue int, kind, reworkOf string, hours flo
 	_, err := l.db.Exec(`UPDATE requests SET kind=?, rework_of=?, estimate_hours=?, estimate_reasoning=?
 		WHERE issue_repo=? AND issue=? AND approved_at IS NULL`, kind, reworkOf, hours, reasoning, issueRepo, issue)
 	return err
+}
+
+// UpfrontEstimate returns the business analyst's up-front estimate, if one was recorded.
+func (l *Log) UpfrontEstimate(issueRepo string, issue int) (float64, bool) {
+	var h sql.NullFloat64
+	if err := l.db.QueryRow(`SELECT estimate_hours FROM requests WHERE issue_repo=? AND issue=?`, issueRepo, issue).Scan(&h); err != nil {
+		return 0, false
+	}
+	return h.Float64, h.Valid
 }
 
 func (l *Log) Approved(issueRepo string, issue int, at time.Time) error {

@@ -23,6 +23,10 @@ type Request struct {
 	PRs      []string // opened PR URLs
 	Notes    []string // Phil's messages that arrived while a step was running
 	Tests    []TestCommand
+	Text     string // Phil's original request
+
+	taken         []string // notes the current job's prompts used; put back if the run hits the usage limit
+	limitNotified bool     // the thread was told about the current usage-limit pause
 }
 
 type TestCommand struct {
@@ -42,6 +46,7 @@ func (r *Request) takeNotes() string {
 		return ""
 	}
 	n := "\n\nPhil added these notes while you were working; take them into account:\n- " + strings.Join(r.Notes, "\n- ")
+	r.taken = append(r.taken, r.Notes...)
 	r.Notes = nil
 	return n
 }
@@ -60,6 +65,19 @@ func ParseMarker(body string) (channel, thread, slug, date string, ok bool) {
 		return "", "", "", "", false
 	}
 	return m[1], m[2], m[3], m[4], true
+}
+
+// footer is what NewRequest puts after Phil's text in the issue body.
+const footer = "\n---\nRequested by Phil in Slack:"
+
+// RequestText is Phil's original request from an issue body: the text before the factory's
+// footer (the last one, so a --- line in his own text is kept).
+func RequestText(body string) string {
+	body = strings.ReplaceAll(body, "\r\n", "\n")
+	if i := strings.LastIndex(body, footer); i >= 0 {
+		return strings.TrimSpace(body[:i])
+	}
+	return strings.TrimSpace(marker.ReplaceAllString(body, ""))
 }
 
 var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
