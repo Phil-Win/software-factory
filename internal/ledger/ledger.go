@@ -52,7 +52,7 @@ type Request struct {
 	Title     string   `json:"title,omitempty"`
 	Kind      string   `json:"kind,omitempty"` // feature, fix, rework, chore; empty before it was recorded
 	ReworkOf  string   `json:"rework_of,omitempty"`
-	Status    string   `json:"status"` // open, merged
+	Status    string   `json:"status"` // open, merged, split
 	PRs       []string `json:"prs,omitempty"`
 
 	CreatedAt  string `json:"created_at,omitempty"`

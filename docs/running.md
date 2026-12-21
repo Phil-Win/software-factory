@@ -11,6 +11,9 @@ its own config, rules and host details in its own private repo; this page is the
 3. **Business analyst** (read-only) reads the code and either asks questions in the thread or posts
    the requirements with **Approve** / **Request changes** buttons. Phil's thread replies go back
    to it.
+   If the request bundles separate features, the analyst splits it instead: it posts one message
+   per feature, each ready to paste into a new thread (mention the app again), and closes the
+   issue as `factory:done` with ledger outcome `split`. No spec or build runs for it.
 4. On **Approve** (stage `factory:build`): the **engineer** writes `spec.md`, the **E2E tester**
    writes acceptance tests (failing), then the engineer builds until they pass.
 5. The coordinator runs every changed repo's checks plus the acceptance tests, then the business
