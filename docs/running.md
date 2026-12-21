@@ -157,3 +157,32 @@ besides the generation time changed. To turn it on:
    `suites/example.ledger.env` as the template.
 3. Run `deploy/install.sh` again. It enables the timer when that file exists. To publish right
    away: `sudo systemctl start software-factory-ledger@<suite>`.
+
+## Data desk
+
+`factory desk` runs a suite's data desk: Phil mentions the Data Desk app in the desk's channel
+with a question, and Claude answers in the thread. Replies in the thread are follow-ups that resume
+the same Claude session. Questions from anyone not in `owners` get a :no_entry_sign: and no answer.
+Questions are answered one at a time.
+
+Each answer is one `claude -p` run, locked down:
+
+- `--tools ""`: no built-in tools (no Bash, no file tools, no web).
+- `--mcp-config <mcp_config> --strict-mcp-config`: only the desk's own MCP servers, which read the
+  suite's apps through GET requests (fg-collect-infra `tools/data-desk`).
+- `--permission-mode dontAsk --allowedTools <allowed_tools>`: anything not listed is denied, and
+  the config refuses any allowed tool that isn't `mcp__…`.
+- `--disable-slash-commands --restricted`: no skills or commands, and no user, project or local
+  settings files (hooks, permission rules) or plugins.
+- It runs in an empty folder, `<data_dir>/work`, with `roles/data-desk.md` (plus the suite's rules
+  file, if any) as its system prompt.
+
+Install it with `deploy/install-desk.sh <ssh-host> <linux-user> <suite>`. It installs
+`data-desk@<suite>.service`, which reads `/etc/data-desk/<suite>.yaml`
+(`suites/example.desk.yaml` shows the format) and the tokens in `/etc/data-desk/<suite>.env`:
+`SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN` for the Data Desk app, plus the app tokens the MCP
+servers read. `factory desk -check` checks the config, the MCP servers file and the channels.
+
+The run log is `<data_dir>/factory.db`: each question is a row in `desk_questions`, and each
+answer or follow-up a row in `runs` (app `desk`, issue repo `desk:<channel id>`, issue = the
+question's id), with its tokens and cost.

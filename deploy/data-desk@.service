@@ -1,0 +1,25 @@
+# One data desk per suite: data-desk@<suite>.service
+# deploy/install-desk.sh adds a drop-in (data-desk@<suite>.service.d/host.conf) with the desk's
+# Linux user and PATH; without it the desk refuses to start (it won't run as root).
+[Unit]
+Description=Data desk (%i)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/software-factory
+# Slack tokens for the Data Desk app and the apps' read tokens, written by the owner.
+# Mode 640, root:<user>.
+EnvironmentFile=/etc/data-desk/%i.env
+ExecStart=/opt/software-factory/factory desk -config /etc/data-desk/%i.yaml -roles roles
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

@@ -2,6 +2,7 @@
 //
 //	factory -config /etc/software-factory/<suite>.yaml -roles roles
 //	factory export -config /etc/software-factory/<suite>.yaml -out <dir>   (the ledger; see export.go)
+//	factory desk -config /etc/data-desk/<suite>.yaml -roles roles          (the data desk; see desk.go)
 //
 // The suite config (and its rules file) is private to each suite and lives on the host, not in
 // this repo; suites/example.yaml shows the format.
@@ -34,6 +35,12 @@ func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	if len(os.Args) > 1 && os.Args[1] == "export" {
 		if err := runExport(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "desk" {
+		if err := runDesk(os.Args[2:]); err != nil {
 			log.Fatal(err)
 		}
 		return

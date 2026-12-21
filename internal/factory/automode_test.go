@@ -16,7 +16,7 @@ import (
 func TestAutoModeUncheckedUsesOutput(t *testing.T) {
 	for _, tc := range []struct {
 		name, errText string
-		ships        bool
+		ships         bool
 	}{
 		{"auto mode unchecked", "claude: exit status 1 (subtype success): Error: Auto mode could not check some actions Claude tried, so they did not run: Bash. To run them, try again or use another permission mode. [auto_mode_unchecked]", true},
 		{"other failure", "claude: exit status 1 (subtype success): Error: something else", false},

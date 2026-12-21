@@ -75,7 +75,8 @@ func TestSystemPromptShowsBase(t *testing.T) {
 	}
 }
 
-// R8: the BA role file points to each repo's base instead of hard-coding main.
+// R8: the BA role file doesn't hard-code main; it reads the review files the coordinator writes
+// against each repo's base.
 func TestBARoleHasNoHardCodedMain(t *testing.T) {
 	b, err := os.ReadFile("../../roles/business-analyst.md")
 	if err != nil {
@@ -85,7 +86,7 @@ func TestBARoleHasNoHardCodedMain(t *testing.T) {
 	if strings.Contains(s, "upstream/main") || strings.Contains(s, "latest main") {
 		t.Fatal("roles/business-analyst.md still hard-codes upstream/main or \"latest main\"")
 	}
-	if !strings.Contains(s, "upstream/<base>") {
-		t.Error("roles/business-analyst.md should tell the BA to diff against upstream/<base>")
+	if !strings.Contains(s, "review/<repo>.diff") {
+		t.Error("roles/business-analyst.md should point the BA to review/<repo>.diff")
 	}
 }
