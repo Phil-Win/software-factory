@@ -5,6 +5,7 @@ package factory
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -368,6 +369,16 @@ func (c *Coordinator) invoke(ctx context.Context, r *Request, role, step, prompt
 	if res != nil {
 		_ = c.log.SetSession(r.App.IssueRepo, r.Issue, role, res.SessionID)
 	}
+	if err != nil && res != nil && autoModeUnchecked(err.Error()+"\n"+res.Result) {
+		// The run finished and returned its output, but auto mode gave no verdict on a command, so that
+		// command didn't run and claude exited non-zero. The coordinator runs every check itself next, so
+		// the output can be used; the skipped command is noted in the log.
+		var probe json.RawMessage
+		if res.Decode(&probe) == nil {
+			log.Printf("%s %s (%s): auto mode skipped a command it couldn't check; using the run's output", r.Key(), role, step)
+			err = nil
+		}
+	}
 	if err == nil {
 		if err = res.Decode(out); err == nil {
 			c.mu.Lock()
@@ -387,6 +398,11 @@ func (c *Coordinator) invoke(ctx context.Context, r *Request, role, step, prompt
 	return fmt.Errorf("%s (%s): %w", roleDisplay[role], step, err)
 }
 
+// autoModeUnchecked reports whether a run failed only because auto mode couldn't check a command.
+func autoModeUnchecked(text string) bool {
+	return strings.Contains(text, "auto_mode_unchecked") || strings.Contains(text, "Auto mode could not check some actions")
+}
+
 func (c *Coordinator) stepBA(ctx context.Context, r *Request, text string) error {
 	if err := c.prepare(ctx, r); err != nil {
 		return err
@@ -395,6 +411,9 @@ func (c *Coordinator) stepBA(ctx context.Context, r *Request, text string) error
 	original := r.Text
 	if original == "" {
 		original = r.Title
+	}
+	if err := c.writeReview(ctx, r, false); err != nil {
+		return err
 	}
 	prompt := baPrompt(c.log.Session(r.App.IssueRepo, r.Issue, RoleBA) != "", original, text)
 	var out baOut
@@ -600,6 +619,9 @@ func (c *Coordinator) verifyAndShip(ctx context.Context, r *Request, commitMsg s
 		ok, report := c.checks(ctx, r)
 		_ = c.log.Check(r.App.IssueRepo, r.Issue, round, ok, report)
 		if ok {
+			if err := c.writeReview(ctx, r, true); err != nil {
+				return err
+			}
 			if err := c.invoke(ctx, r, RoleBA, "final-check", finalCheckPrompt(r), schemaBACheck, &check); err != nil {
 				return err
 			}
@@ -629,11 +651,13 @@ func (c *Coordinator) verifyAndShip(ctx context.Context, r *Request, commitMsg s
 func finalCheckPrompt(r *Request) string {
 	var diffs []string
 	for _, repo := range r.App.Repos {
-		diffs = append(diffs, fmt.Sprintf("%s: `git diff upstream/%s`", repo.Name, repo.BaseBranch()))
+		diffs = append(diffs, fmt.Sprintf("%s (against upstream/%s): `%s/%s.stat`, `%s/%s.diff`",
+			repo.Name, repo.BaseBranch(), ReviewDir, repo.Name, ReviewDir, repo.Name))
 	}
-	return fmt.Sprintf("The change is built and its checks pass. Compare it with the requirements you wrote: diff each "+
-		"repo folder against its own base (%s) and read %s/%s/spec.md and tests.md. Does it meet every requirement? Also "+
-		"estimate the engineering hours this change would have taken by hand.",
+	return fmt.Sprintf("The change is built and its checks pass. Compare it with the requirements you wrote. The coordinator "+
+		"wrote each repo's change against its own base, new files included, into your working directory: %s. Read those "+
+		"files (the .stat first, then the .diff, in parts if it's long); don't run git for this. Also read %s/%s/spec.md and "+
+		"tests.md. Does it meet every requirement? Also estimate the engineering hours this change would have taken by hand.",
 		strings.Join(diffs, "; "), r.App.Repos[0].Name, r.ChangesDir())
 }
 

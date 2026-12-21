@@ -22,6 +22,9 @@ Follow the code's existing patterns. Prefer small, direct changes over new abstr
 ## Build
 
 - Build to the spec. If the spec turns out wrong, update `spec.md` and say what changed.
+- Don't start a command with `cd`. Each repo is a folder in your working directory: pass it to the
+  tool instead (`git -C <repo>`, `npm --prefix <repo>`, `go -C <repo>`, `make -C <repo>`, or paths
+  like `<repo>/src/...`). Auto mode can't check a command once the shell has moved, and skips it.
 - Run each repo's checks yourself before you report `ready` (they're listed under "This request";
   the coordinator runs them again, plus the acceptance tests). Follow the repo's CLAUDE.md and the
   suite rules for anything else, such as regenerating generated files.
