@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	limitRe = regexp.MustCompile(`(?i)(usage limit reached|hit your (?:usage )?limit|\b\d+-hour limit reached|weekly limit reached)`)
+	limitRe = regexp.MustCompile(`(?i)(usage limit reached|hit your (?:[\w-]+ )?limit|\b\d+-hour limit reached|weekly limit reached)`)
 	unixRe  = regexp.MustCompile(`\|\s*(\d{9,11})\b`)
 	clockRe = regexp.MustCompile(`(?i)\bresets\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([^)\s]+)\))?`)
 )

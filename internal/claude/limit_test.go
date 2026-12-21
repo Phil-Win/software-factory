@@ -34,6 +34,12 @@ func TestUsageLimit(t *testing.T) {
 		{"unix in the past", "Claude AI usage limit reached|" + unix(noon.Add(-time.Hour)), noon, true, noon.Add(time.Hour)},
 		{"unix more than 7 days ahead", "Claude AI usage limit reached|" + unix(noon.Add(8*24*time.Hour)), noon, true, noon.Add(time.Hour)},
 
+		// The wording Claude Code printed on 2026-12-21: "hit your 5-hour limit".
+		{"5-hour limit, 3:10pm UTC", "claude: exit status 1 (subtype success): You've hit your 5-hour limit · resets 3:10pm (UTC)", noon, true,
+			time.Date(2026, 12, 18, 15, 11, 0, 0, time.UTC)},
+		{"session limit", "You've hit your session limit · resets 3pm (UTC)", noon, true, time.Date(2026, 12, 18, 15, 1, 0, 0, time.UTC)},
+		{"weekly limit, hit your", "You've hit your weekly limit · resets 3pm (UTC)", noon, true, time.Date(2026, 12, 18, 15, 1, 0, 0, time.UTC)},
+
 		// "You've hit your limit · resets <time> (<zone>)".
 		{"3pm New York, before 15:00 there", "You've hit your limit · resets 3pm (America/New_York)", noon, true,
 			time.Date(2026, 12, 18, 15, 1, 0, 0, ny)},
