@@ -14,7 +14,7 @@ rules_file: example.rules.md             # relative to this file
 max_fix_rounds: 3
 poll_minutes: 10
 run_timeout_minutes: 120
-models: {}                  # role -> model; empty = Claude Code's default
+models: {}                  # role -> model (business-analyst, engineer, e2e-tester); empty = Claude Code's default
 
 apps:
   - key: shop

@@ -401,6 +401,11 @@ func (c *Coordinator) stepBA(ctx context.Context, r *Request, text string) error
 	if err := c.invoke(ctx, r, RoleBA, "requirements", prompt+c.notes(r), schemaBA, &out); err != nil {
 		return err
 	}
+	if out.Status == "split" {
+		if fs := splitFeatures(out.Features); len(fs) >= 2 {
+			return c.split(ctx, r, out.Message, fs)
+		}
+	}
 	if out.Status != "ready" || strings.TrimSpace(out.Requirements) == "" {
 		c.say(ctx, r, RoleBA, out.Message)
 		return nil
@@ -426,6 +431,46 @@ func (c *Coordinator) stepBA(ctx context.Context, r *Request, text string) error
 	_, err = c.slack.Post(ctx, slackbot.Message{Channel: r.Channel, ThreadTS: r.ThreadTS, As: c.as(r, RoleBA),
 		Text: text, Blocks: slackbot.GateBlocks(text, actApprove, actChanges, r.Key())})
 	return err
+}
+
+// splitFeatures keeps the features that have request text.
+func splitFeatures(in []splitFeature) []splitFeature {
+	var out []splitFeature
+	for _, f := range in {
+		f.Title, f.Request = strings.TrimSpace(f.Title), strings.TrimSpace(f.Request)
+		if f.Request != "" {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// split ends a request that bundles separate features: it posts one message per feature, each
+// ready to paste into a new thread, and closes this one without a spec or build.
+func (c *Coordinator) split(ctx context.Context, r *Request, why string, fs []splitFeature) error {
+	intro := fmt.Sprintf("This asks for %d separate features. Each one goes through the factory on its own, so I'm closing this "+
+		"thread instead of writing requirements for all of them together.", len(fs))
+	if w := strings.TrimSpace(why); w != "" {
+		intro = w + "\n\n" + intro
+	}
+	c.say(ctx, r, RoleBA, intro+fmt.Sprintf("\n\nTo start one, copy its message below into a new message in <#%s> and mention me. "+
+		"Start them one at a time if you like: each runs on its own.", r.Channel))
+	var list strings.Builder
+	for i, f := range fs {
+		text := f.Request
+		if f.Title != "" && !strings.HasPrefix(text, f.Title) {
+			text = f.Title + "\n\n" + text
+		}
+		c.say(ctx, r, RoleBA, text)
+		fmt.Fprintf(&list, "%d. %s\n", i+1, firstLine(text))
+	}
+	c.event(r, runlog.ActorFactory, "split")
+	if err := c.log.Outcome(r.App.IssueRepo, r.Issue, runlog.OutcomeSplit); err != nil {
+		log.Printf("runlog: %v", err)
+	}
+	c.setStage(ctx, r, "done")
+	c.say(ctx, r, "", ":scissors: Closed: split into separate requests.")
+	return gh.Close(ctx, r.App.IssueRepo, r.Issue, "Split by the business analyst into separate requests, each started in its own thread:\n\n"+list.String())
 }
 
 func (c *Coordinator) stepBuild(ctx context.Context, r *Request) error {

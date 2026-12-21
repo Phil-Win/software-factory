@@ -82,6 +82,19 @@ func (l *Log) Merged(issueRepo string, issue int, at time.Time) error {
 	return err
 }
 
+// Request outcomes. A request is open until it merges or is split into new requests.
+const (
+	OutcomeOpen   = "open"
+	OutcomeMerged = "merged"
+	OutcomeSplit  = "split"
+)
+
+// Outcome closes an open request with an outcome other than merged (see Merged).
+func (l *Log) Outcome(issueRepo string, issue int, outcome string) error {
+	_, err := l.db.Exec(`UPDATE requests SET outcome=? WHERE issue_repo=? AND issue=? AND outcome='open'`, outcome, issueRepo, issue)
+	return err
+}
+
 // Event records that someone acted on a request (no message text).
 func (l *Log) Event(issueRepo string, issue int, actor, kind string) error {
 	_, err := l.db.Exec(`INSERT INTO events (issue_repo, issue, actor, kind, at) VALUES (?,?,?,?,?)`,
