@@ -146,17 +146,29 @@ GitHub issue, the PRs' merge times and the approval file.
 
 ### Publishing it nightly
 
-`software-factory-ledger@<suite>.timer` runs `deploy/ledger-publish.sh <suite>` at 05:00 UTC. The
-script clones the target repo, runs the export into it and pushes, committing only when something
-besides the generation time changed. To turn it on:
+`software-factory-ledger@<suite>.timer` publishes at 05:00 UTC, in two steps run as two users so the
+key that can push never sits where the roles run:
 
-1. On the host, as the suite's user, make an ssh key and an `~/.ssh/config` alias for it. Add the
-   public key to the target repo as a deploy key **with write access**. That key can write to that
-   one repo only, so the machine user needs no extra access.
-2. Write `/etc/software-factory/<suite>.ledger.env` (mode 640, root:<user>), using
+1. `software-factory-ledger-export@<suite>` runs `deploy/ledger-publish.sh export <suite>` as the
+   suite's user: `factory export` into `/var/lib/software-factory-ledger/<suite>/out`.
+2. `software-factory-ledger@<suite>` runs `deploy/ledger-publish.sh push <suite>` as
+   `factory-publisher`: it clones the target repo, copies the export in and pushes, committing only
+   when something besides the generation time changed.
+
+To turn it on:
+
+1. Run `deploy/install.sh` once: it creates the `factory-publisher` system user
+   (home `/var/lib/factory-publisher`).
+2. As root, make the publisher's key and alias: `ssh-keygen -t ed25519 -N "" -f
+   /var/lib/factory-publisher/.ssh/<name>` and a `/var/lib/factory-publisher/.ssh/config` entry for it
+   (`Host github-<suite>-ledger`, `HostName github.com`, `User git`, `IdentityFile …`,
+   `IdentitiesOnly yes`), all owned by factory-publisher, mode 600. Add the public key to the target
+   repo as a deploy key **with write access**: it can write to that one repo only.
+3. Write `/etc/software-factory/<suite>.ledger.env` (mode 640, root:<user>), using
    `suites/example.ledger.env` as the template.
-3. Run `deploy/install.sh` again. It enables the timer when that file exists. To publish right
-   away: `sudo systemctl start software-factory-ledger@<suite>`.
+4. Run `deploy/install.sh` again. It enables the timer when that file exists (and disables it when
+   the file says `LEDGER_PAUSED=true`). To publish right away:
+   `sudo systemctl start software-factory-ledger@<suite>`.
 
 ## Data desk
 

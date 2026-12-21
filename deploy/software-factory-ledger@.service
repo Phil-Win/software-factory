@@ -1,11 +1,14 @@
-# Publishes suite %i's ledger (deploy/ledger-publish.sh). Started by its timer.
-# deploy/install.sh adds a drop-in with the suite's Linux user.
+# Publishes suite %i's ledger: the export unit writes it as the suite's user, then this unit pushes
+# it as factory-publisher, the only user that holds the write key (deploy/ledger-publish.sh).
+# Started by its timer. deploy/install.sh adds a drop-in with the publisher's user and home.
 [Unit]
 Description=Software factory ledger publish (%i)
-After=network-online.target
+After=network-online.target software-factory-ledger-export@%i.service
 Wants=network-online.target
+Requires=software-factory-ledger-export@%i.service
 ConditionPathExists=/etc/software-factory/%i.ledger.env
 
 [Service]
 Type=oneshot
-ExecStart=/opt/software-factory/deploy/ledger-publish.sh %i
+EnvironmentFile=/etc/software-factory/%i.ledger.env
+ExecStart=/opt/software-factory/deploy/ledger-publish.sh push %i
