@@ -44,3 +44,21 @@ func TestArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestArgsLockedDown(t *testing.T) {
+	a := Args(Opts{Mode: "dontAsk", AllowedTools: []string{"mcp__core", "mcp__tracker"}, MCPConfig: "/opt/data-desk/mcp.json",
+		StrictMCP: true, NoBuiltinTools: true, NoSkills: true, Restricted: true})
+	j := strings.Join(a, "|")
+	for _, want := range []string{"--mcp-config|/opt/data-desk/mcp.json", "--strict-mcp-config", "--tools|", "--disable-slash-commands", "--restricted",
+		"--allowedTools|mcp__core,mcp__tracker"} {
+		if !strings.Contains(j, want) {
+			t.Errorf("args %q missing %q", j, want)
+		}
+	}
+	// --tools takes an empty string as its own argument (no built-in tools), not the next flag.
+	for i, x := range a {
+		if x == "--tools" && (i+1 >= len(a) || a[i+1] != "") {
+			t.Fatalf("--tools must be followed by \"\": %q", a)
+		}
+	}
+}

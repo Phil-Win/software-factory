@@ -23,6 +23,14 @@ type Opts struct {
 	Schema       string   // JSON Schema for structured_output
 	Resume       string   // session ID to continue
 	Timeout      time.Duration
+
+	// Locked-down runs (the data desk): only the MCP servers in MCPConfig, no built-in tools
+	// (no Bash, file or web access) and no skills or slash commands.
+	MCPConfig      string // path to an MCP config JSON
+	StrictMCP      bool   // ignore every MCP server not in MCPConfig
+	NoBuiltinTools bool   // --tools ""
+	NoSkills       bool   // --disable-slash-commands
+	Restricted     bool   // --restricted: also ignore user/project/local settings files and plugins
 }
 
 type Usage struct {
@@ -86,6 +94,21 @@ func Args(o Opts) []string {
 	}
 	if o.Resume != "" {
 		a = append(a, "--resume", o.Resume)
+	}
+	if o.MCPConfig != "" {
+		a = append(a, "--mcp-config", o.MCPConfig)
+	}
+	if o.StrictMCP {
+		a = append(a, "--strict-mcp-config")
+	}
+	if o.NoBuiltinTools {
+		a = append(a, "--tools", "")
+	}
+	if o.NoSkills {
+		a = append(a, "--disable-slash-commands")
+	}
+	if o.Restricted {
+		a = append(a, "--restricted")
 	}
 	return a
 }

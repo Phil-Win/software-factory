@@ -1,0 +1,16 @@
+# A suite's data desk: /etc/data-desk/<suite>.yaml on the desk's host. Run with
+#   factory desk -config /etc/data-desk/<suite>.yaml -roles roles
+# Phil asks in the channel (mentioning the app); Claude answers in the thread using only the MCP
+# servers below, which read the suite's apps through GET requests. Replies in the thread are
+# follow-ups. Tokens go in /etc/data-desk/<suite>.env, never here.
+suite: example
+owners: [U0123456789]          # Slack member IDs whose questions are answered
+channel: {id: C0123456789, name: data-desk}
+log_channel: {id: "", name: ""} # optional: start/stop notices and errors
+data_dir: /home/dd-example/data-desk-data
+mcp_config: /opt/data-desk/mcp.example.json
+# Only MCP tools: mcp__<server> allows every tool on that server. The desk gets no built-in tools.
+allowed_tools: [mcp__core, mcp__tracker]
+model: claude-sonnet-5-5       # "" = Claude Code's default
+rules_file: ""                 # optional: notes about the suite's data, relative to this file
+run_timeout_minutes: 15
