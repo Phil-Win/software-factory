@@ -24,7 +24,6 @@ const (
 	Role      = "data-desk"
 	runApp    = "desk"
 	postLimit = 3500 // characters per Slack message
-	display   = "Data Desk"
 )
 
 type Slack interface {
@@ -195,7 +194,7 @@ func (d *Desk) fail(ctx context.Context, threadTS, ts string, err error) {
 }
 
 func (d *Desk) post(ctx context.Context, threadTS, text string) {
-	if _, err := d.slack.Post(ctx, slackbot.Message{Channel: d.cfg.Channel.ID, ThreadTS: threadTS, As: display, Text: text}); err != nil {
+	if _, err := d.slack.Post(ctx, slackbot.Message{Channel: d.cfg.Channel.ID, ThreadTS: threadTS, Text: text}); err != nil {
 		log.Printf("desk: post: %v", err)
 	}
 }
