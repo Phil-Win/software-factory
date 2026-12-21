@@ -68,7 +68,7 @@ func TestRequestOnDevelopBase(t *testing.T) {
 	}
 	defer rl.Close()
 
-	var finalPrompt, systemPrompt string
+	var finalPrompt, systemPrompt, review1Diff, review1Stat, review2Stat, history1, status1 string
 	run := func(_ context.Context, o claude.Opts) (*claude.Result, error) {
 		switch o.Schema {
 		case schemaBA:
@@ -85,6 +85,10 @@ func TestRequestOnDevelopBase(t *testing.T) {
 			return result(RoleEngineer, engOut{Status: "ready", Summary: "did it"}), nil
 		case schemaBACheck:
 			finalPrompt = o.Prompt
+			read := func(name string) string { b, _ := os.ReadFile(filepath.Join(o.Dir, ReviewDir, name)); return string(b) }
+			review1Diff, review1Stat, review2Stat, history1 = read("app1.diff"), read("app1.stat"), read("app2.stat"), read("app1.history")
+			out, _ := exec.Command("git", "-C", filepath.Join(o.Dir, "app1"), "status", "--porcelain").CombinedOutput()
+			status1 = string(out)
 			return result(RoleBA, baCheckOut{Status: "pass", Notes: "R1 met", EstimateHours: 3, Reasoning: "small"}), nil
 		}
 		t.Fatalf("unexpected schema %q", o.Schema)
@@ -142,8 +146,23 @@ func TestRequestOnDevelopBase(t *testing.T) {
 		t.Errorf("R6: a PR targeted main; log:\n%s", logged)
 	}
 
+	// The analyst reviews files the coordinator wrote: the diff includes the new, untracked file, the
+	// unchanged repo says so, and the worktree's own index is untouched (feature.txt still untracked).
+	if !strings.Contains(review1Diff, "+++ b/feature.txt") || !strings.Contains(review1Diff, "+done") || !strings.Contains(review1Stat, "feature.txt") {
+		t.Errorf("review/app1 diff/stat miss the new file:\nstat: %s\ndiff: %s", review1Stat, review1Diff)
+	}
+	if !strings.Contains(review2Stat, "no changes against upstream/develop") {
+		t.Errorf("review/app2.stat: %q", review2Stat)
+	}
+	if strings.TrimSpace(history1) == "" || strings.Contains(history1, "unavailable") {
+		t.Errorf("review/app1.history: %q", history1)
+	}
+	if !strings.Contains(status1, "?? feature.txt") {
+		t.Errorf("the review diff touched the worktree's index: %q", status1)
+	}
+
 	// R7: the real final-check prompt names each repo's own base.
-	for _, want := range []string{"app1: `git diff upstream/develop`", "app2: `git diff upstream/develop`"} {
+	for _, want := range []string{"app1 (against upstream/develop): `review/app1.stat`", "app2 (against upstream/develop): `review/app2.stat`"} {
 		if !strings.Contains(finalPrompt, want) {
 			t.Errorf("R7: final-check prompt lacks %q:\n%s", want, finalPrompt)
 		}

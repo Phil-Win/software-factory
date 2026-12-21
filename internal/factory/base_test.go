@@ -23,13 +23,13 @@ func TestFinalCheckPromptPerRepoBase(t *testing.T) {
 		config.Repo{Name: "app2", Upstream: "o/app2", Fork: "bot/app2", Base: "develop"},
 	)
 	p := finalCheckPrompt(r)
-	for _, want := range []string{"app1: `git diff upstream/main`", "app2: `git diff upstream/develop`",
+	for _, want := range []string{"app1 (against upstream/main): `review/app1.stat`, `review/app1.diff`", "app2 (against upstream/develop): `review/app2.stat`",
 		"app1/docs/changes/2026-12-17-x/spec.md", "tests.md", "estimate"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("final-check prompt lacks %q:\n%s", want, p)
 		}
 	}
-	if strings.Contains(p, "app1: `git diff upstream/develop`") || strings.Contains(p, "app2: `git diff upstream/main`") {
+	if strings.Contains(p, "app1 (against upstream/develop)") || strings.Contains(p, "app2 (against upstream/main)") {
 		t.Errorf("a repo is paired with the wrong base:\n%s", p)
 	}
 	if strings.Index(p, "app1:") > strings.Index(p, "app2:") {
@@ -40,7 +40,7 @@ func TestFinalCheckPromptPerRepoBase(t *testing.T) {
 // R9: with no base anywhere, the final check still diffs against upstream/main.
 func TestFinalCheckPromptDefaultBase(t *testing.T) {
 	p := finalCheckPrompt(baseRequest(config.Repo{Name: "app1", Upstream: "o/app1", Fork: "bot/app1"}))
-	if !strings.Contains(p, "`git diff upstream/main`") || strings.Contains(p, "upstream/develop") || strings.Contains(p, "upstream/`") {
+	if !strings.Contains(p, "(against upstream/main)") || strings.Contains(p, "upstream/develop") || strings.Contains(p, "upstream/)") {
 		t.Fatalf("final-check prompt:\n%s", p)
 	}
 }

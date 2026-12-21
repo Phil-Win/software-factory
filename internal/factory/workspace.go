@@ -85,6 +85,89 @@ func (c *Coordinator) startBranch(ctx context.Context, r *Request) error {
 }
 
 // changed reports whether a repo has commits or edits beyond upstream/<base>.
+// ReviewDir is the folder, inside a request's working directory, where the coordinator writes what the
+// business analyst reviews: each repo's diff and recent history. The analyst reads these files instead of
+// running git (its Bash allowlist can't run git in a repo folder).
+const ReviewDir = "review"
+
+// worktreeDiff is the repo's change against upstream/<base>, new (untracked) files included, as a
+// --stat summary and a full patch. It stages into a temporary index, so the worktree's own index is
+// never touched.
+func worktreeDiff(ctx context.Context, dir, base string) (stat, patch string, err error) {
+	f, err := os.CreateTemp("", "factory-index-*")
+	if err != nil {
+		return "", "", err
+	}
+	idx := f.Name()
+	f.Close()
+	os.Remove(idx) // git read-tree writes a fresh index here
+	defer os.Remove(idx)
+	run := func(args ...string) (string, error) {
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+idx)
+		var out, errb bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		if err := cmd.Run(); err != nil {
+			return "", fmt.Errorf("git %s (in %s): %v: %s", strings.Join(args, " "), dir, err, strings.TrimSpace(errb.String()))
+		}
+		return out.String(), nil
+	}
+	if _, err = run("read-tree", "HEAD"); err != nil {
+		return "", "", err
+	}
+	if _, err = run("add", "-A"); err != nil {
+		return "", "", err
+	}
+	if stat, err = run("diff", "--cached", "--stat=200", "upstream/"+base); err != nil {
+		return "", "", err
+	}
+	patch, err = run("diff", "--cached", "upstream/"+base)
+	return stat, patch, err
+}
+
+// recentHistory is the base branch's last 60 days: one line per commit and the files it touched.
+func recentHistory(ctx context.Context, dir, base string) (string, error) {
+	return git(ctx, dir, "log", "upstream/"+base, "--since=60.days", "--date=short", "--format=%h %ad %s", "--name-only")
+}
+
+// writeReview writes, for each repo, review/<repo>.history and (withDiff) review/<repo>.stat and
+// review/<repo>.diff into the request's working directory. Missing pieces are noted in the file, not fatal.
+func (c *Coordinator) writeReview(ctx context.Context, r *Request, withDiff bool) error {
+	dir := filepath.Join(c.WorkDir(r), ReviewDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	write := func(name, body string) error { return os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644) }
+	for _, repo := range r.App.Repos {
+		rd := c.repoDir(r, repo)
+		h, err := recentHistory(ctx, rd, repo.BaseBranch())
+		if err != nil {
+			h = "history unavailable: " + err.Error()
+		}
+		if err := write(repo.Name+".history", h+"\n"); err != nil {
+			return err
+		}
+		if !withDiff {
+			continue
+		}
+		stat, patch, err := worktreeDiff(ctx, rd, repo.BaseBranch())
+		if err != nil {
+			stat, patch = "diff unavailable: "+err.Error(), ""
+		}
+		if strings.TrimSpace(stat) == "" {
+			stat = "no changes against upstream/" + repo.BaseBranch()
+		}
+		if err := write(repo.Name+".stat", stat); err != nil {
+			return err
+		}
+		if err := write(repo.Name+".diff", patch); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func changed(ctx context.Context, dir, base string) bool {
 	if s, _ := git(ctx, dir, "status", "--porcelain"); s != "" {
 		return true
