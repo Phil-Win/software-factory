@@ -10,7 +10,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -120,24 +119,5 @@ func runDesk(args []string) error {
 
 // checkMCPConfig makes sure every allowed tool names a server in the MCP config.
 func checkMCPConfig(cfg *config.DeskConfig) error {
-	b, err := os.ReadFile(cfg.MCPConfig)
-	if err != nil {
-		return fmt.Errorf("mcp_config: %w", err)
-	}
-	var m struct {
-		Servers map[string]json.RawMessage `json:"mcpServers"`
-	}
-	if err := json.Unmarshal(b, &m); err != nil {
-		return fmt.Errorf("mcp_config %s: %w", cfg.MCPConfig, err)
-	}
-	if len(m.Servers) == 0 {
-		return fmt.Errorf("mcp_config %s: no mcpServers", cfg.MCPConfig)
-	}
-	for _, t := range cfg.AllowedTools {
-		server := strings.SplitN(strings.TrimPrefix(t, "mcp__"), "__", 2)[0]
-		if _, ok := m.Servers[server]; !ok {
-			return fmt.Errorf("allowed_tools: %s names server %q, which isn't in %s", t, server, cfg.MCPConfig)
-		}
-	}
-	return nil
+	return config.CheckMCPTools(cfg.MCPConfig, cfg.AllowedTools)
 }

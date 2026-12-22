@@ -125,6 +125,9 @@ func run(cfgPath, rolesDir string, checkOnly bool) error {
 		}
 	}
 	log.Printf("factory %s: config ok: suite %s, Slack team %s, %d channels checked", version, cfg.Suite, team, len(chans))
+	if da := cfg.DataAccess; da != nil {
+		log.Printf("data access: %d MCP tool rules for roles %s from %s", len(da.AllowedTools), strings.Join(da.Roles, ", "), da.MCPConfig)
+	}
 	if checkOnly {
 		return nil
 	}

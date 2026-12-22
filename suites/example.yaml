@@ -18,6 +18,11 @@ fresh_session_after_minutes: 60   # engineer starts a new session (catching up f
 timezone: America/New_York        # IANA name for report times; default UTC
 daily_report: "08:00"             # post the status report to log_channel daily at this time; omit to turn off
 models: {}                  # role -> model (business-analyst, engineer, e2e-tester); empty = Claude Code's default
+# Optional: read-only MCP servers for some roles (see docs/running.md, "Live data for roles").
+# data_access:
+#   mcp_config: /etc/software-factory/example.data-mcp.json
+#   allowed_tools: [mcp__shop]
+#   roles: [business-analyst, engineer, tester]
 
 apps:
   - key: shop

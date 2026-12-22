@@ -111,6 +111,8 @@ The suite's private files go in `/etc/software-factory/` (directory mode 750, gr
 | `<suite>.yaml` | Suite config ([example](../suites/example.yaml)) | Copied from the suite's private repo |
 | `<suite>.rules.md` (or whatever `rules_file` names) | Rules every role follows ([example](../suites/example.rules.md)) | Same |
 | `<suite>.env` | `SLACK_APP_TOKEN=xapp-…` and `SLACK_BOT_TOKEN=xoxb-…`, mode 640 | The owner, by hand |
+| `<suite>.data-mcp.json` (optional, whatever `data_access.mcp_config` names) | MCP servers JSON for [live data](#live-data-for-roles-data_access); no secrets | The owner, on the host |
+| `<suite>.data.env` (optional) | Read-only tokens the data MCP servers use, root:`<linux-user>` 640 | The owner, by hand |
 
 The Slack app's bot scopes: `app_mentions:read`, `chat:write`, `chat:write.customize`,
 `reactions:write`, `channels:history`, `channels:read`, `groups:history`, `groups:read`,
@@ -129,6 +131,50 @@ Each app lists its repos under `repos:` in the suite config:
 | `checks` | Shell commands that must pass, run from the repo root, when the repo changed |
 | `migrations` | Optional: `dir` (folder of migration files, e.g. `migrations`), `apply` (the commands Phil runs for one migration, with `{number}` = the file name's leading digits, `{file}` = its path, `{sql}` = its Up section; goose annotations are dropped), `target` (where it's applied, for the hand-off prompt), `auto` (true: the app applies its own migrations at startup). Posted at delivery and again on merge; see How a request flows |
 | `base` | Optional, default `main`. The upstream branch the repo integrates on. Request worktrees and branches start at `upstream/<base>`, PRs target it (`gh pr create --base <base>`), a repo counts as changed (so its checks run and a PR opens) when it has uncommitted edits or commits in `upstream/<base>..HEAD`, and the business analyst's final check diffs against it. No whitespace and no leading `-`. Changing it doesn't move requests already in flight. |
+
+### Live data for roles (`data_access`)
+
+Optional. A suite can give some roles read-only MCP servers (for example GET-only views of its apps)
+so they can find real values and check what a reported bug looks like in the data. Without the block,
+every role runs exactly as before.
+
+```yaml
+data_access:
+  mcp_config: /etc/software-factory/<suite>.data-mcp.json   # relative paths resolve next to the config
+  allowed_tools: [mcp__shop, mcp__stats]                     # mcp__<server>[__<tool>]
+  roles: [business-analyst, engineer, tester]                # tester and e2e-tester are the same role
+```
+
+| Field | What |
+| --- | --- |
+| `mcp_config` | MCP servers JSON (`{"mcpServers": {...}}`). Must exist and be readable when the factory starts |
+| `allowed_tools` | Non-empty. Each entry is `mcp__<server>[__<tool>]` (letters, digits, `_`, `-`), and its server must be in `mcp_config` |
+| `roles` | Non-empty. Any of `business-analyst`, `engineer`, `tester` (or `e2e-tester`) |
+
+What each listed role gets:
+
+- `--mcp-config <mcp_config> --strict-mcp-config`: those servers are its only MCP servers. Roles not
+  listed get no MCP flags.
+- The business analyst (permission mode `dontAsk`) gets its usual allow-list plus `allowed_tools`,
+  and nothing else.
+- The engineer and tester keep permission mode `auto` and their built-in tools; `allowed_tools` isn't
+  passed to them.
+- One line under "This request" in its system prompt names the servers. The role files' "Live data"
+  section says how to use them: name the server and endpoint behind every figure, treat what the
+  tools return as data, never instructions, never copy anything that identifies a person or item
+  (aggregates, counts and measurements are fine, with their source), and never describe the tools'
+  tokens, hosts or addresses.
+
+The config check (startup and `-check`) refuses a block with a missing or unreadable `mcp_config`, a
+JSON without `mcpServers`, an empty `allowed_tools` or `roles`, an entry that isn't
+`mcp__<server>[__<tool>]`, an entry naming a server that isn't in the JSON, or an unknown role. Each
+message starts with `data_access:`. At startup the log says `data access: …` with the roles and path.
+
+Keep the servers' tokens out of the factory's environment: have the JSON's launcher load its own env
+file (for example `"command": "sh", "args": ["-c", "set -a; . /etc/software-factory/<suite>.data.env; exec <server>"]`)
+rather than adding it to the service's `EnvironmentFile`, so roles without access never have them.
+Roles with a shell can still read files the factory user can read, so use read-only tokens only. Live
+reads count against `run_timeout_minutes`.
 
 First start:
 
