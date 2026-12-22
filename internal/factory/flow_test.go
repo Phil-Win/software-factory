@@ -322,6 +322,7 @@ case "$1 $2" in
   "issue create") n=$(cat ` + bin + `/next 2>/dev/null || echo 7); echo $((n+1)) > ` + bin + `/next; echo https://github.com/o/app1/issues/$n ;;
   "issue comment") echo https://github.com/o/app1/issues/7#issuecomment-1 ;;
   "issue list") cat ` + bin + `/issues.json ;;
+  "issue view") cat ` + bin + `/issue-$3.json 2>/dev/null ;;
   "pr create") echo https://github.com/o/app1/pull/3 ;;
   "pr view") cat ` + bin + `/state-$(basename "$3") 2>/dev/null || cat ` + bin + `/pr-state 2>/dev/null || echo MERGED ;;
   "api --paginate") cat ` + bin + `/added 2>/dev/null ;;

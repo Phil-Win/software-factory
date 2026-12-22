@@ -137,6 +137,26 @@ func OpenIssues(ctx context.Context, repo string) ([]Issue, error) {
 	return is, json.Unmarshal([]byte(out), &is)
 }
 
+// OpenIssueNumbers lists the numbers of the repo's open factory issues (a light listing, no bodies).
+func OpenIssueNumbers(ctx context.Context, repo string) ([]int, error) {
+	out, err := run(ctx, "", "issue", "list", "--repo", repo, "--label", LabelFactory, "--state", "open",
+		"--limit", "1000", "--json", "number")
+	if err != nil {
+		return nil, err
+	}
+	var is []struct {
+		Number int `json:"number"`
+	}
+	if err := json.Unmarshal([]byte(out), &is); err != nil {
+		return nil, err
+	}
+	ns := make([]int, 0, len(is))
+	for _, i := range is {
+		ns = append(ns, i.Number)
+	}
+	return ns, nil
+}
+
 // CreatePR opens a PR from fork:branch into upstream's base branch and returns its URL.
 func CreatePR(ctx context.Context, upstream, base, forkOwner, branch, title, body string) (string, error) {
 	return run(ctx, body, "pr", "create", "--repo", upstream, "--base", base,

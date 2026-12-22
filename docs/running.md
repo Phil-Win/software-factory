@@ -13,7 +13,8 @@ its own config, rules and host details in its own private repo; this page is the
    to it.
    If the request bundles separate features, the analyst splits it instead: it posts one message
    per feature, each ready to paste into a new thread (mention the app again), and closes the
-   issue as `factory:done` with ledger outcome `split`. No spec or build runs for it.
+   issue as `factory:done` with ledger outcome `split` (`closed` when a person closes a request
+   without merging; see *Closing a request*). No spec or build runs for it.
 4. On **Approve** (stage `factory:build`): the **engineer** writes `spec.md`, the **E2E tester**
    writes acceptance tests (failing), then the engineer builds until they pass.
 5. The coordinator runs every changed repo's checks plus the acceptance tests, then the business
@@ -74,6 +75,18 @@ request (a longer message that starts with "status" still does). With `daily_rep
 While a step runs, Phil's replies are saved as notes for the next step. When blocked, reply with
 guidance, then `retry`.
 
+**Closing a request.** An owner replying `close` or `cancel` in the thread (any case, trailing
+punctuation ignored; a longer sentence is an ordinary reply) closes the request in any stage that
+isn't done, also while paused for the usage limit: stage `factory:done`, the issue closes with a
+"without merging" comment, ledger outcome `closed`, an owner `close` event and one confirmation.
+Queued and held jobs and saved notes are dropped. A step already running finishes its current role
+turn and its result is dropped: no further turns, posts, pushes or PRs. PRs are never touched; the
+confirmation names any still open (close them yourself) and any that merged. A closed request leaves
+the status report at once and never counts as shipped. Done is final: later replies get "This request
+is closed", and `close` again does nothing. If a request's issue is closed on GitHub by hand, the next
+poll (which lists each app's open factory issues once, then confirms each missing one is `CLOSED`)
+closes the request the same way, with one line in the thread.
+
 If the business analyst's first step fails before it has a session (for example while preparing
 the worktrees), `retry` still hands it the original request: kept in memory, or read back from the
 issue body (the text above the `---` footer) after a restart.
@@ -93,7 +106,7 @@ Any other failure blocks as before.
 - **While paused** no role run starts. The interrupted job and every job queued meanwhile wait in
   order (the interrupted one first). Merge polling keeps running. `retry` on a waiting request is
   confirmed, not doubled; `retry` on a blocked request is queued; other replies on a waiting request
-  become notes for its run. New requests still open their issue and approvals still work; their
+  become notes for its run. `close` on a waiting request drops its held job. New requests still open their issue and approvals still work; their
   confirmations give the resume time.
 - **Resume:** at the resume time the factory posts a "Resumed" line in the log channel and runs the
   waiting jobs. A run that hits the limit again extends the pause (no second thread post).

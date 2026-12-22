@@ -27,13 +27,15 @@ func Markdown(l *Ledger) string {
 			optUSD(m.USDPerHour), m.ReworkShare*100, optPct(m.FirstPassRate), optHours(m.MedianLeadHours), optInt(m.OwnerTouches))
 	}
 
-	var merged, open, split []Request
+	var merged, open, split, closed []Request
 	for _, r := range l.Requests {
 		switch r.Status {
 		case "merged":
 			merged = append(merged, r)
 		case "split":
 			split = append(split, r)
+		case "closed":
+			closed = append(closed, r)
 		default:
 			open = append(open, r)
 		}
@@ -60,6 +62,12 @@ func Markdown(l *Ledger) string {
 	if len(split) > 0 {
 		b.WriteString("\n## Split into separate requests\n\n| Opened | App | Request | Runs | API-equiv. |\n| --- | --- | --- | ---: | ---: |\n")
 		for _, r := range split {
+			fmt.Fprintf(&b, "| %s | %s | %s | %d | $%.2f |\n", short(r.CreatedAt), r.App, name(r), r.Spend.Runs, r.Spend.APIUSD)
+		}
+	}
+	if len(closed) > 0 {
+		b.WriteString("\n## Closed without merging\n\n| Opened | App | Request | Runs | API-equiv. |\n| --- | --- | --- | ---: | ---: |\n")
+		for _, r := range closed {
 			fmt.Fprintf(&b, "| %s | %s | %s | %d | $%.2f |\n", short(r.CreatedAt), r.App, name(r), r.Spend.Runs, r.Spend.APIUSD)
 		}
 	}
