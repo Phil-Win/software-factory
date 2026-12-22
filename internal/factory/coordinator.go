@@ -743,28 +743,111 @@ func (c *Coordinator) hasWork(r *Request) bool {
 	return false
 }
 
-// syncBases moves each changed repo's work onto the latest upstream/<base> (see syncBase) and
-// says so in the thread. A conflict blocks the request; ok is false then (err is the step's error).
-func (c *Coordinator) syncBases(ctx context.Context, r *Request) (ok bool, err error) {
-	var moved []string
+// baseIssue is something keeping a repo's work off the latest upstream/<base>: a conflict, a
+// new migration whose number the base already uses, or a rebase left unfinished.
+type baseIssue struct {
+	Repo, Base, What string
+}
+
+// baseIssues brings each changed repo's work onto the latest upstream/<base> (see syncBase) and
+// lists what still keeps it off, or apart from, the base. moved names the repos it rebased.
+func (c *Coordinator) baseIssues(ctx context.Context, r *Request) (issues []baseIssue, moved []string, err error) {
 	for _, repo := range r.App.Repos {
 		dir := c.repoDir(r, repo)
-		if !changed(ctx, dir, repo.BaseBranch()) {
+		base := repo.BaseBranch()
+		if rebaseInProgress(ctx, dir) {
+			issues = append(issues, baseIssue{repo.Name, base, "a rebase was left unfinished (finish it or abort it)"})
 			continue
 		}
-		m, serr := syncBase(ctx, dir, repo.BaseBranch())
-		if serr != nil {
-			return false, c.blocked(ctx, r, RoleEngineer, fmt.Sprintf("I couldn't move the %s work onto the latest `upstream/%s`: %v. "+
-				"Nothing was lost; the work is as it was. Tell me how to resolve it, then `retry`.", repo.Name, repo.BaseBranch(), serr))
+		if !changed(ctx, dir, base) {
+			continue
 		}
-		if m {
-			moved = append(moved, fmt.Sprintf("%s onto `upstream/%s`", repo.Name, repo.BaseBranch()))
+		if b, _ := git(ctx, dir, "branch", "--show-current"); b != r.Branch() {
+			issues = append(issues, baseIssue{repo.Name, base, fmt.Sprintf("the work is on %q, not on branch `%s`", b, r.Branch())})
+			continue
+		}
+		m, serr := syncBase(ctx, dir, base)
+		var bc *baseConflict
+		switch {
+		case errors.As(serr, &bc):
+			issues = append(issues, baseIssue{repo.Name, base, "conflicts with `upstream/" + base + "` in " + firstLines(strings.Join(bc.Files, "\n"), 15)})
+		case serr != nil:
+			return nil, nil, serr
+		case m:
+			moved = append(moved, fmt.Sprintf("%s onto `upstream/%s`", repo.Name, base))
+		}
+		if repo.Migrations != nil { // against the base's tree, so it holds whether or not the move worked
+			for _, cl := range migrationClashes(ctx, dir, base, repo.Migrations.Dir) {
+				issues = append(issues, baseIssue{repo.Name, base, "new migration " + cl + " uses a number that's taken"})
+			}
 		}
 	}
-	if len(moved) > 0 {
-		c.say(ctx, r, "", "The base moved since this work started, so I moved "+strings.Join(moved, ", ")+" before checking it.")
+	return issues, moved, nil
+}
+
+func describeIssues(issues []baseIssue) string {
+	var l []string
+	for _, i := range issues {
+		l = append(l, fmt.Sprintf("- %s: %s", i.Repo, i.What))
 	}
+	return strings.Join(l, "\n")
+}
+
+// syncBases moves each changed repo's work onto the latest upstream/<base> before it's checked,
+// so a PR never re-proposes what merged meanwhile. When that conflicts, or a new migration's number
+// is taken on the base, the engineer brings the work onto the base itself; the request blocks only
+// if something is still in the way after that. ok is false when it blocked (err is the step's error).
+func (c *Coordinator) syncBases(ctx context.Context, r *Request) (ok bool, err error) {
+	issues, moved, err := c.baseIssues(ctx, r)
+	if err != nil {
+		return false, c.blocked(ctx, r, RoleEngineer, fmt.Sprintf("I couldn't check the work against its base: %v. Nothing was changed. Reply `retry` once that's sorted.", err))
+	}
+	if len(issues) == 0 {
+		if len(moved) > 0 {
+			c.say(ctx, r, "", "The base moved since this work started, so I moved "+strings.Join(moved, ", ")+" before checking it.")
+		}
+		return true, nil
+	}
+	found := describeIssues(issues)
+	c.say(ctx, r, RoleEngineer, "The base moved since this work started and the work doesn't apply cleanly, so the engineer is bringing it onto the latest base:\n"+found)
+	var eng engOut
+	if err := c.invoke(ctx, r, RoleEngineer, "rebase", rebasePrompt(r, issues)+c.notes(r), schemaEngineer, &eng); err != nil {
+		return false, err
+	}
+	if eng.Status == "blocked" {
+		return false, c.blocked(ctx, r, RoleEngineer, eng.Summary)
+	}
+	left, _, err := c.baseIssues(ctx, r)
+	if err != nil {
+		return false, c.blocked(ctx, r, RoleEngineer, fmt.Sprintf("I couldn't check the work against its base: %v. Reply `retry` once that's sorted.", err))
+	}
+	if len(left) > 0 {
+		return false, c.blocked(ctx, r, RoleEngineer, "The work still isn't on the latest base:\n"+describeIssues(left)+
+			"\nTell me how to resolve it, then `retry`.")
+	}
+	c.say(ctx, r, RoleEngineer, "The work is on the latest base now. "+eng.Summary)
 	return true, nil
+}
+
+// rebasePrompt asks the engineer to bring the work onto the latest base and resolve what's in the way.
+func rebasePrompt(r *Request, issues []baseIssue) string {
+	bases := map[string]bool{}
+	var names []string
+	for _, i := range issues {
+		if !bases[i.Base] {
+			bases[i.Base] = true
+			names = append(names, "`upstream/"+i.Base+"`")
+		}
+	}
+	return fmt.Sprintf("Other changes merged since this work started, and the coordinator couldn't bring the work onto the latest "+
+		"%s (already fetched):\n%s\n\n"+
+		"Bring the work onto it in each repo folder named, on branch `%s`. Keep both sides: what merged and this change's "+
+		"behaviour; don't drop or undo either. Renumber a new migration whose number is taken to the next free one, and update "+
+		"everything that names it (code, tests, docs, the change folder). One way: `git add -A && git commit -qm wip && "+
+		"git rebase upstream/<base>`, resolve each conflict and `git add` it, `git rebase --continue`, then "+
+		"`git reset -q --soft HEAD~1 && git reset -q` to leave the work uncommitted again. Don't push. Then make sure the "+
+		"repo's checks and the acceptance tests still pass. If you can't resolve it, return blocked and say what you need from Phil.",
+		strings.Join(names, " and "), describeIssues(issues), r.Branch())
 }
 
 // stepResume picks a build up where it stopped: if the checks pass and the business analyst

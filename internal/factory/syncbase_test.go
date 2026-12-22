@@ -6,6 +6,7 @@ package factory
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -160,5 +161,46 @@ func TestPlaceholderCommands(t *testing.T) {
 		if got := placeholderCommands([]TestCommand{{Repo: "r", Command: c}}); len(got) != 0 {
 			t.Errorf("false positive: %q", c)
 		}
+	}
+}
+
+// The conflict error names only the files git couldn't merge.
+func TestSyncBaseConflictNamesOnlyConflictingFiles(t *testing.T) {
+	ctx := context.Background()
+	dir, land := syncRepo(t)
+	os.WriteFile(filepath.Join(dir, "README"), []byte("ours\n"), 0o644)
+	land("README", "theirs\n")
+	land("other.txt", "unrelated\n")
+	_, err := syncBase(ctx, dir, "main")
+	var bc *baseConflict
+	if !errors.As(err, &bc) || strings.Join(bc.Files, ",") != "README" {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestMigrationClashes(t *testing.T) {
+	ctx := context.Background()
+	dir, land := syncRepo(t)
+	land("migrations/0001_a.sql", "a\n")
+	land("migrations/0003_c.sql", "c\n")
+	land("migrations/0003_d.sql", "d\n") // a duplicate already on the base isn't the work's
+	sh(t, dir, "git", "fetch", "-q", "upstream")
+	sh(t, dir, "git", "reset", "-q", "--hard", "upstream/main")
+	os.WriteFile(filepath.Join(dir, "migrations", "0001_mine.sql"), []byte("x\n"), 0o644) // untracked, clashes
+	os.WriteFile(filepath.Join(dir, "migrations", "0002_mine.sql"), []byte("x\n"), 0o644) // free
+	os.MkdirAll(filepath.Join(dir, "migrations", "sub"), 0o755)
+	os.WriteFile(filepath.Join(dir, "migrations", "sub", "0003_x.sql"), []byte("x\n"), 0o644) // not directly in dir
+	got := migrationClashes(ctx, dir, "main", "migrations")
+	if len(got) != 1 || got[0] != "migrations/0001_mine.sql (upstream/main has 0001_a.sql)" {
+		t.Fatalf("got %q", got)
+	}
+	// committed on the branch counts too
+	sh(t, dir, "git", "add", "migrations/0001_mine.sql")
+	sh(t, dir, "git", "commit", "-q", "-m", "mine")
+	if got := migrationClashes(ctx, dir, "main", "migrations"); len(got) != 1 {
+		t.Fatalf("committed clash missed: %q", got)
+	}
+	if got := migrationClashes(ctx, dir, "main", ""); got != nil {
+		t.Fatalf("no dir: %q", got)
 	}
 }

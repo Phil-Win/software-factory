@@ -41,6 +41,15 @@ SQL and the hand-off, but no commands. With `migrations.auto: true` (the app app
 migrations when it starts) there's one line saying so and nothing to run. SQL over 3,000 characters
 isn't posted; the hand-off still is.
 
+**Moving onto the latest base.** Before the checks (step 5, and when `retry` resumes a build), each
+changed repo's work is rebased onto the latest `upstream/<base>`, so a PR never carries, or
+re-proposes, what merged meanwhile; the thread says when it moved. If that conflicts, or a migration
+the work adds uses a number the base has taken since, the engineer brings the work onto the base
+itself (keeping both sides, renumbering the migration) and the checks run as usual. The request blocks
+only if something is still in the way after that, naming the conflicting files or the clashing
+migration; the work is left as it was. Test commands the tester returns run exactly as written, so
+one with a `<...>` placeholder goes back to the tester once, then blocks.
+
 **Attachments.** Files on Phil's messages (a new request or a thread reply) are saved to
 `<work dir>/attachments/` and the role is told where they are; Claude Code's Read tool opens images,
 PDFs and text. Other file types, and files over 20 MB, are named in the prompt as not saved. The
