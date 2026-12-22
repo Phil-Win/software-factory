@@ -713,6 +713,9 @@ func (c *Coordinator) stepResume(ctx context.Context, r *Request) error {
 
 // stepRevise applies Phil's feedback after the PRs are open.
 func (c *Coordinator) stepRevise(ctx context.Context, r *Request, feedback string) error {
+	if !c.mergedGuard(ctx, r) {
+		return nil
+	}
 	c.setStage(ctx, r, "build")
 	var eng engOut
 	if err := c.invoke(ctx, r, RoleEngineer, "revise", "Phil's feedback on the PR(s):\n\n"+feedback+
@@ -917,66 +920,120 @@ func (c *Coordinator) blocked(ctx context.Context, r *Request, role, why string)
 	return nil
 }
 
-// poll closes requests whose PRs are all merged.
+// prStatus is where a request's PRs stand on GitHub.
+type prStatus struct {
+	merged, closed, open []string  // PR URLs by state (open includes any gh couldn't read)
+	last                 time.Time // the latest merge
+}
+
+func (s prStatus) allMerged(n int) bool { return n > 0 && len(s.merged) == n }
+
+// prStatuses asks GitHub for the state of each of the request's PRs.
+func (c *Coordinator) prStatuses(ctx context.Context, r *Request) prStatus {
+	var s prStatus
+	for _, u := range r.PRs {
+		switch st, at, err := gh.PRInfo(ctx, u); {
+		case err != nil:
+			log.Printf("pr state %s: %v", u, err)
+			s.open = append(s.open, u)
+		case st == "MERGED":
+			s.merged = append(s.merged, u)
+			if at.After(s.last) {
+				s.last = at
+			}
+		case st == "CLOSED":
+			s.closed = append(s.closed, u)
+		default:
+			s.open = append(s.open, u)
+		}
+	}
+	return s
+}
+
+// poll closes requests whose PRs are all merged. It also looks at blocked requests with PRs: a
+// revise that failed because its PRs had merged meanwhile leaves the request blocked, and it
+// still has to close.
 func (c *Coordinator) poll(ctx context.Context) {
 	c.mu.Lock()
 	var open []*Request
 	for _, r := range c.reqs {
-		if r.Stage == "pr" && len(r.PRs) > 0 {
+		if (r.Stage == "pr" || r.Stage == "blocked") && len(r.PRs) > 0 {
 			open = append(open, r)
 		}
 	}
 	c.mu.Unlock()
 	for _, r := range open {
-		merged, closed := 0, 0
-		var last time.Time
-		for _, u := range r.PRs {
-			switch st, at, err := gh.PRInfo(ctx, u); {
-			case err != nil:
-				log.Printf("poll %s: %v", u, err)
-			case st == "MERGED":
-				merged++
-				if at.After(last) {
-					last = at
-				}
-			case st == "CLOSED":
-				closed++
-			}
-		}
+		st := c.prStatuses(ctx, r)
 		switch {
-		case closed > 0:
+		case st.allMerged(len(r.PRs)):
+			c.closeMerged(ctx, r, st.last, "")
+		case r.Stage == "blocked":
+			// Already waiting on Phil: don't post again.
+		case len(st.closed) > 0:
 			c.setStage(ctx, r, "blocked")
 			c.say(ctx, r, "", "A PR was closed without merging. Reply with what to do, or close the issue.")
-		case merged == len(r.PRs):
-			tot := c.log.Totals(r.App.IssueRepo, r.Issue)
-			var upfront, final *float64
-			if h, ok := c.log.UpfrontEstimate(r.App.IssueRepo, r.Issue); ok {
-				upfront = &h
-			}
-			if h, _, ok := c.log.GetEstimate(r.App.IssueRepo, r.Issue); ok {
-				final = &h
-			}
-			summary := mergedSummary(tot, upfront, final)
-			if last.IsZero() {
-				last = time.Now()
-			}
-			if err := c.log.Merged(r.App.IssueRepo, r.Issue, last); err != nil {
-				log.Printf("runlog: %v", err)
-			}
-			migs := c.mergedMigrations(ctx, r)
-			c.setStage(ctx, r, "done")
-			_ = gh.Close(ctx, r.App.IssueRepo, r.Issue, summary)
-			deploy := " It deploys on merge; check it once it's live."
-			if len(migs) > 0 {
-				deploy = fmt.Sprintf(" It deploys on merge, once the migration%s below %s applied; check it once it's live.",
-					map[bool]string{true: "s", false: ""}[len(migs) > 1], map[bool]string{true: "are", false: "is"}[len(migs) > 1])
-			}
-			c.say(ctx, r, "", ":rocket: "+summary+deploy)
-			for _, m := range migs {
-				c.say(ctx, r, "", migrationNote(m, true))
-			}
 		}
 	}
+}
+
+// closeMerged records the merge, closes the issue and posts the Merged message (plus any
+// migrations to apply). note, when set, goes before the summary.
+func (c *Coordinator) closeMerged(ctx context.Context, r *Request, last time.Time, note string) {
+	tot := c.log.Totals(r.App.IssueRepo, r.Issue)
+	var upfront, final *float64
+	if h, ok := c.log.UpfrontEstimate(r.App.IssueRepo, r.Issue); ok {
+		upfront = &h
+	}
+	if h, _, ok := c.log.GetEstimate(r.App.IssueRepo, r.Issue); ok {
+		final = &h
+	}
+	summary := mergedSummary(tot, upfront, final)
+	if last.IsZero() {
+		last = time.Now()
+	}
+	if err := c.log.Merged(r.App.IssueRepo, r.Issue, last); err != nil {
+		log.Printf("runlog: %v", err)
+	}
+	migs := c.mergedMigrations(ctx, r)
+	c.setStage(ctx, r, "done")
+	_ = gh.Close(ctx, r.App.IssueRepo, r.Issue, summary)
+	deploy := " It deploys on merge; check it once it's live."
+	if len(migs) > 0 {
+		deploy = fmt.Sprintf(" It deploys on merge, once the migration%s below %s applied; check it once it's live.",
+			map[bool]string{true: "s", false: ""}[len(migs) > 1], map[bool]string{true: "are", false: "is"}[len(migs) > 1])
+	}
+	c.say(ctx, r, "", note+":rocket: "+summary+deploy)
+	for _, m := range migs {
+		c.say(ctx, r, "", migrationNote(m, true))
+	}
+}
+
+// mergedGuard runs before a revise. A merged PR's branch is gone from the fork, so a revise can't
+// push to it: when every PR has merged the request closes instead, and when only some have, the
+// revise is refused and the request goes back to waiting on its open PRs. It reports whether the
+// revise may go ahead.
+func (c *Coordinator) mergedGuard(ctx context.Context, r *Request) bool {
+	if len(r.PRs) == 0 {
+		return true
+	}
+	st := c.prStatuses(ctx, r)
+	switch {
+	case st.allMerged(len(r.PRs)):
+		c.closeMerged(ctx, r, st.last, "Every PR for this request is already merged, so there's nothing left to revise: "+
+			"I've closed it. Mention me in a new message for further changes.\n")
+		return false
+	case len(st.merged) > 0:
+		stage := "pr"
+		if len(st.closed) > 0 {
+			stage = "blocked"
+		}
+		c.setStage(ctx, r, stage)
+		c.say(ctx, r, "", fmt.Sprintf("I didn't revise: %s already merged, and a merged PR can't take more changes. "+
+			"Merge or close the rest (%s), and mention me in a new message for changes to what's merged.",
+			strings.Join(st.merged, ", "), strings.Join(append(st.open, st.closed...), ", ")))
+		return false
+	}
+	return true
 }
 
 // recover rebuilds state from open factory issues after a restart.
