@@ -22,8 +22,11 @@ its own config, rules and host details in its own private repo; this page is the
    is asked.
 6. The coordinator commits, pushes to the machine user's forks and opens the PR(s) (stage
    `factory:pr`), and posts the links with usage so far. Thread replies now are PR feedback: the
-   engineer revises and the PR updates.
-7. When every PR is merged (checked every `poll_minutes`): stage `factory:done`, the issue closes
+   engineer revises and the PR updates. Before revising, the factory checks the PRs: if every one
+   has merged it closes the request (step 7) instead, and if only some have, it doesn't revise (a
+   merged PR's branch is gone from the fork) and says which merged; changes to those go in a new
+   request.
+7. When every PR is merged (checked every `poll_minutes`, blocked requests with PRs included): stage `factory:done`, the issue closes
    with the totals. The Merged message gives the business analyst's estimate of the hours by hand
    (the same figure the ledger counts as `delivered_hours`: the up-front estimate, else the
    post-build one) and the API-equivalent $ per estimated hour. Merging deploys.
