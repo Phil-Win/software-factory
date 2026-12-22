@@ -38,7 +38,7 @@ CREATE INDEX IF NOT EXISTS events_issue ON events(issue_repo, issue);
 
 // Actors for Event.
 const (
-	ActorOwner   = "owner"   // a person: request, answer, approve, changes, note, review, retry
+	ActorOwner   = "owner"   // a person: request, answer, approve, changes, note, review, retry, close
 	ActorFactory = "factory" // the coordinator: stage:<stage>, usage-limit (a run hit the Claude usage limit), resume
 )
 
@@ -82,11 +82,13 @@ func (l *Log) Merged(issueRepo string, issue int, at time.Time) error {
 	return err
 }
 
-// Request outcomes. A request is open until it merges or is split into new requests.
+// Request outcomes. A request is open until it merges, is split into new requests, or a person
+// closes it without merging (`close` in its thread, or its issue closed on GitHub).
 const (
 	OutcomeOpen   = "open"
 	OutcomeMerged = "merged"
 	OutcomeSplit  = "split"
+	OutcomeClosed = "closed"
 )
 
 // Outcome closes an open request with an outcome other than merged (see Merged).

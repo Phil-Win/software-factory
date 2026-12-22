@@ -163,6 +163,10 @@ func (c *Coordinator) Run(ctx context.Context) {
 			c.enqueue(job{kind: "poll"})
 		case j := <-c.jobs:
 			if _, paused := c.paused(); paused && j.kind != "poll" {
+				if j.req != nil && c.isDone(j.req) {
+					c.track(j, -1)
+					continue
+				}
 				c.hold(j)
 				continue
 			}
@@ -187,11 +191,16 @@ func (c *Coordinator) do(ctx context.Context, j job) {
 			c.slack.Errorf(ctx, c.cfg.LogChannel.ID, "panic in %s: %v", j.kind, p)
 		}
 	}()
+	if j.req != nil && c.isDone(j.req) {
+		c.track(j, -1) // closed (or otherwise done) before it started: dropped
+		log.Printf("%s: dropping %s job, the request is done", j.req.Key(), j.kind)
+		return
+	}
 	var err error
 	c.setRunning(j.req, true)
 	defer func() {
 		c.setRunning(j.req, false)
-		if j.req != nil && !errors.As(err, new(*LimitError)) {
+		if j.req != nil && (!errors.As(err, new(*LimitError)) || c.isDone(j.req)) {
 			c.mu.Lock()
 			j.req.limitNotified, j.req.taken = false, nil
 			c.mu.Unlock()
@@ -209,6 +218,14 @@ func (c *Coordinator) do(ctx context.Context, j job) {
 		err = c.stepResume(ctx, j.req)
 	case "poll":
 		c.poll(ctx)
+	}
+	if j.req != nil && c.isDone(j.req) {
+		// Closed while the step ran: its result is dropped, with no failure post, retry prompt or
+		// pause on its behalf (a real usage limit is hit again by the next job).
+		if err != nil {
+			log.Printf("%s %s ended after the request was closed: %v", j.req.Key(), j.kind, err)
+		}
+		return
 	}
 	var le *LimitError
 	if errors.As(err, &le) && j.req != nil {
@@ -298,6 +315,14 @@ func (c *Coordinator) Reply(channel, threadTS, user, ts, text string) {
 		return
 	}
 	ctx := c.ctx
+	if isCloseCommand(text) {
+		// Any stage, paused or not. Already done: nothing changes and nothing is posted.
+		if running, ok := c.markClosed(r); ok {
+			c.slack.React(ctx, channel, ts, "eyes")
+			go c.finishClose(ctx, r, closeByOwner, running)
+		}
+		return
+	}
 	if until, paused := c.paused(); paused {
 		isRetry := strings.EqualFold(strings.TrimSpace(text), "retry")
 		switch {
@@ -455,6 +480,9 @@ func (c *Coordinator) system(role string, r *Request) string {
 
 // invoke runs one role turn, resuming its session for this request, and records it.
 func (c *Coordinator) invoke(ctx context.Context, r *Request, role, step, prompt, schema string, out any) error {
+	if c.isDone(r) {
+		return errClosed
+	}
 	resume := c.log.Session(r.App.IssueRepo, r.Issue, role)
 	if resume != "" && c.staleSession(r, role) {
 		log.Printf("%s %s (%s): session idle over %d min; starting fresh from the files", r.Key(), role, step, c.cfg.FreshSessionAfter())
@@ -488,6 +516,9 @@ func (c *Coordinator) invoke(ctx context.Context, r *Request, role, step, prompt
 	}
 	if res != nil {
 		_ = c.log.SetSession(r.App.IssueRepo, r.Issue, role, res.SessionID)
+	}
+	if c.isDone(r) {
+		return errClosed // closed while the run went on: drop its result
 	}
 	if err != nil && res != nil && autoModeUnchecked(err.Error()+"\n"+res.Result) {
 		// The run finished and returned its output, but auto mode gave no verdict on a command, so that
@@ -961,6 +992,9 @@ func (c *Coordinator) checks(ctx context.Context, r *Request) (bool, string) {
 }
 
 func (c *Coordinator) ship(ctx context.Context, r *Request, commitMsg string, check baCheckOut) error {
+	if c.isDone(r) {
+		return nil // closed: never push or open PRs for it
+	}
 	first := commitMsg == ""
 	if first {
 		commitMsg = r.Title
@@ -1074,6 +1108,9 @@ func (c *Coordinator) prBody(r *Request, repo config.Repo, check baCheckOut, mig
 }
 
 func (c *Coordinator) blocked(ctx context.Context, r *Request, role, why string) error {
+	if c.isDone(r) {
+		return nil
+	}
 	c.setStage(ctx, r, "blocked")
 	c.say(ctx, r, role, ":octagonal_sign: Blocked: "+why+"\nReply with what to do, then `retry`.")
 	return nil
@@ -1133,6 +1170,7 @@ func (c *Coordinator) poll(ctx context.Context) {
 			c.say(ctx, r, "", "A PR was closed without merging. Reply with what to do, or close the issue.")
 		}
 	}
+	c.pollClosedIssues(ctx)
 }
 
 // closeMerged records the merge, closes the issue and posts the Merged message (plus any
@@ -1217,8 +1255,9 @@ func (c *Coordinator) recover(ctx context.Context) {
 			if err := c.log.AddRequest(app.Key, app.IssueRepo, is.Number, is.URL, is.Title, is.CreatedAt); err != nil {
 				log.Printf("runlog: %v", err)
 			}
+			building := r.Stage == "build" // read before add: from then on other goroutines can change it
 			c.add(r)
-			if r.Stage == "build" {
+			if building {
 				c.setStage(ctx, r, "blocked")
 				c.say(ctx, r, "", "The factory restarted while this was building. Reply `retry` to run the build again.")
 			}
@@ -1234,8 +1273,16 @@ func (c *Coordinator) stage(r *Request) string {
 	return r.Stage
 }
 
+// isDone reports whether r is done: merged, split or closed. Done is final: no job runs for it.
+func (c *Coordinator) isDone(r *Request) bool { return c.stage(r) == "done" }
+
 func (c *Coordinator) setStage(ctx context.Context, r *Request, stage string) {
 	c.mu.Lock()
+	if r.Stage == "done" && stage != "done" {
+		c.mu.Unlock()
+		log.Printf("%s is done; not moving it to %s", r.Key(), stage)
+		return
+	}
 	same := r.Stage == stage
 	r.Stage = stage
 	c.mu.Unlock()
