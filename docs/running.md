@@ -28,6 +28,25 @@ its own config, rules and host details in its own private repo; this page is the
    (the same figure the ledger counts as `delivered_hours`: the up-front estimate, else the
    post-build one) and the API-equivalent $ per estimated hour. Merging deploys.
 
+**Migrations.** For a repo with a `migrations` block (see Repo settings), the factory looks at the
+files each merged PR *added* under `migrations.dir` and posts one message per migration in the
+thread, after the Merged message: the commands from `migrations.apply` with the file's Up section
+filled in, to run by hand, and a one-line request to hand to Claude instead. It never applies
+anything itself. SQL over 3,000 characters isn't posted; the hand-off line still is.
+
+**Attachments.** Files on Phil's messages (a new request or a thread reply) are saved to
+`<work dir>/attachments/` and the role is told where they are; Claude Code's Read tool opens images,
+PDFs and text. Other file types, and files over 20 MB, are named in the prompt as not saved. The
+Slack app needs the `files:read` scope: without it Slack serves its sign-in page instead of the
+file, and the factory says so in the log channel.
+
+**Fresh engineer sessions.** Claude's prompt cache lasts an hour, so resuming a session idle longer
+writes the whole conversation to the cache again (300–450k tokens late in a build). When the
+engineer's session for a request has been idle over `fresh_session_after_minutes` (default 60;
+negative: always resume), its next step starts a new session that catches up from the files:
+requirements, spec, tests, `git diff upstream/<base>` and any attachments. The business analyst
+always resumes, since its conversation holds Phil's answers.
+
 While a step runs, Phil's replies are saved as notes for the next step. When blocked, reply with
 guidance, then `retry`.
 
@@ -78,6 +97,11 @@ The suite's private files go in `/etc/software-factory/` (directory mode 750, gr
 | `<suite>.rules.md` (or whatever `rules_file` names) | Rules every role follows ([example](../suites/example.rules.md)) | Same |
 | `<suite>.env` | `SLACK_APP_TOKEN=xapp-…` and `SLACK_BOT_TOKEN=xoxb-…`, mode 640 | The owner, by hand |
 
+The Slack app's bot scopes: `app_mentions:read`, `chat:write`, `chat:write.customize`,
+`reactions:write`, `channels:history`, `channels:read`, `groups:history`, `groups:read`,
+`users:read` and `files:read` (attachments). After adding a scope, reinstall the app to the
+workspace; the bot token stays the same.
+
 ### Repo settings
 
 Each app lists its repos under `repos:` in the suite config:
@@ -88,6 +112,7 @@ Each app lists its repos under `repos:` in the suite config:
 | `upstream` | `owner/name` the PRs go to |
 | `fork` | `owner/name` the machine user pushes to |
 | `checks` | Shell commands that must pass, run from the repo root, when the repo changed |
+| `migrations` | Optional: `dir` (folder of migration files, e.g. `migrations`), `apply` (the commands Phil runs for one migration, with `{number}` = the file name's leading digits, `{file}` = its path, `{sql}` = its Up section; goose annotations are dropped), `target` (where it's applied, for the hand-off line). Posted in the thread once the PR merges; see How a request flows |
 | `base` | Optional, default `main`. The upstream branch the repo integrates on. Request worktrees and branches start at `upstream/<base>`, PRs target it (`gh pr create --base <base>`), a repo counts as changed (so its checks run and a PR opens) when it has uncommitted edits or commits in `upstream/<base>..HEAD`, and the business analyst's final check diffs against it. No whitespace and no leading `-`. Changing it doesn't move requests already in flight. |
 
 First start:
@@ -117,7 +142,7 @@ Starts, stops and errors also go to `#factory-log`.
 
 | Table | One row per |
 | --- | --- |
-| `runs` | Role run: tokens (input, output, cache), API-equivalent cost, duration, turns, permission denials, errors |
+| `runs` | Role run: tokens (input, output, cache), API-equivalent cost, duration, turns, permission denials, errors. `cost_usd` is the run's own cost: claude reports a resumed session's total so far, and the log keeps the increase (logs from before this were rewritten once on open, `PRAGMA user_version` 1). `models` lists every model the session has used so far |
 | `requests` | Request: title, kind (feature / fix / rework / chore, set by the business analyst), the up-front estimate (locked at approval), when it was opened, approved, first PR'd and merged |
 | `events` | Time someone acted on a request (actor `owner`: request, answer, approve, changes, note, review, retry) and what the factory did (actor `factory`: each `stage:<stage>` change, `usage-limit` when a run of the request hit the Claude usage limit, `resume` when its job ran again). Kind and time only, never message text. Factory events never count as owner touches or retries |
 | `estimates` | Request: the business analyst's post-build estimate, made with the diff in view |

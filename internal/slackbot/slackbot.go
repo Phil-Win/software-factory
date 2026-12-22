@@ -6,7 +6,9 @@ package slackbot
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"regexp"
 	"strings"
 	"sync"
@@ -26,7 +28,40 @@ type Handler interface {
 	Action(actionID, value, user, channel, threadTS string)
 }
 
+// File is an attachment on a message.
+type File struct {
+	ID       string
+	Name     string
+	Mimetype string
+	Size     int
+	URL      string // url_private_download: needs the bot token and the files:read scope
+}
+
+// FilesHandler is a Handler that also takes the files attached to a message. Without it, a
+// message's files are dropped and only its text is passed on.
+type FilesHandler interface {
+	NewRequestFiles(channel, user, ts, text string, files []File)
+	ReplyFiles(channel, threadTS, user, ts, text string, files []File)
+}
+
+func files(in []slack.File) []File {
+	var out []File
+	for _, f := range in {
+		url := f.URLPrivateDownload
+		if url == "" {
+			url = f.URLPrivate
+		}
+		name := f.Name
+		if name == "" {
+			name = f.Title
+		}
+		out = append(out, File{ID: f.ID, Name: name, Mimetype: f.Mimetype, Size: f.Size, URL: url})
+	}
+	return out
+}
+
 type Bot struct {
+	token  string
 	api    *slack.Client
 	sm     *socketmode.Client
 	selfID string
@@ -38,7 +73,36 @@ type Bot struct {
 
 func New(appToken, botToken string) *Bot {
 	api := slack.New(botToken, slack.OptionAppLevelToken(appToken))
-	return &Bot{api: api, sm: socketmode.New(api), seen: map[string]bool{}}
+	return &Bot{token: botToken, api: api, sm: socketmode.New(api), seen: map[string]bool{}}
+}
+
+// Download writes an attached file to w, at most max bytes. Without the files:read scope Slack
+// answers with its sign-in page rather than an error, so an HTML answer is an error here.
+func (b *Bot) Download(ctx context.Context, url string, max int64, w io.Writer) error {
+	if !strings.HasPrefix(url, "https://files.slack.com/") {
+		return fmt.Errorf("not a Slack file URL")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+b.token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("slack answered %s", resp.Status)
+	}
+	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
+		return fmt.Errorf("slack answered with a web page, not the file: the app needs the files:read scope")
+	}
+	n, err := io.Copy(w, io.LimitReader(resp.Body, max+1))
+	if err == nil && n > max {
+		err = fmt.Errorf("file is over %d MB", max>>20)
+	}
+	return err
 }
 
 // Auth checks the bot token and records the bot's own user ID.
@@ -187,15 +251,28 @@ func (b *Bot) dispatch(e slackevents.EventsAPIEvent, h Handler) {
 		log.Printf("slack: app_mention channel=%s user=%s ts=%s thread=%s", ev.Channel, ev.User, ev.TimeStamp, ev.ThreadTimeStamp)
 		// Thread mentions also arrive as message events; handle those there.
 		if ev.ThreadTimeStamp == "" && ev.User != b.selfID && b.once("msg:"+ev.Channel+ev.TimeStamp) {
-			h.NewRequest(ev.Channel, ev.User, ev.TimeStamp, StripMentions(ev.Text))
+			if fh, ok := h.(FilesHandler); ok {
+				fh.NewRequestFiles(ev.Channel, ev.User, ev.TimeStamp, StripMentions(ev.Text), files(ev.Files))
+			} else {
+				h.NewRequest(ev.Channel, ev.User, ev.TimeStamp, StripMentions(ev.Text))
+			}
 		}
 	case *slackevents.MessageEvent:
 		log.Printf("slack: message channel=%s user=%s subtype=%q bot=%t ts=%s thread=%s", ev.Channel, ev.User, ev.SubType, ev.BotID != "", ev.TimeStamp, ev.ThreadTimeStamp)
-		if ev.SubType != "" || ev.BotID != "" || ev.User == "" || ev.User == b.selfID {
+		// file_share is a message with attachments; other subtypes are edits, joins, bots and the like.
+		if (ev.SubType != "" && ev.SubType != "file_share") || ev.BotID != "" || ev.User == "" || ev.User == b.selfID {
 			return
 		}
 		if ev.ThreadTimeStamp != "" && ev.ThreadTimeStamp != ev.TimeStamp && b.once("msg:"+ev.Channel+ev.TimeStamp) {
-			h.Reply(ev.Channel, ev.ThreadTimeStamp, ev.User, ev.TimeStamp, StripMentions(ev.Text))
+			var fs []File
+			if ev.Message != nil {
+				fs = files(ev.Message.Files)
+			}
+			if fh, ok := h.(FilesHandler); ok {
+				fh.ReplyFiles(ev.Channel, ev.ThreadTimeStamp, ev.User, ev.TimeStamp, StripMentions(ev.Text), fs)
+			} else {
+				h.Reply(ev.Channel, ev.ThreadTimeStamp, ev.User, ev.TimeStamp, StripMentions(ev.Text))
+			}
 		}
 	default:
 		log.Printf("slack: unhandled event %s (%T)", e.InnerEvent.Type, e.InnerEvent.Data)

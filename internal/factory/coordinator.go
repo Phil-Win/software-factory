@@ -176,10 +176,19 @@ func (c *Coordinator) do(ctx context.Context, j job) {
 // --- Slack input (slackbot.Handler). These must not block. ---
 
 func (c *Coordinator) NewRequest(channel, user, ts, text string) {
+	c.NewRequestFiles(channel, user, ts, text, nil)
+}
+
+// NewRequestFiles is NewRequest with the files attached to the message (slackbot.FilesHandler).
+func (c *Coordinator) NewRequestFiles(channel, user, ts, text string, files []slackbot.File) {
 	app := c.cfg.AppByChannel(channel)
-	if app == nil || !c.cfg.IsOwner(user) || text == "" {
-		log.Printf("ignoring mention in %s from %s: app configured=%t owner=%t empty=%t", channel, user, app != nil, c.cfg.IsOwner(user), text == "")
+	empty := text == "" && len(files) == 0
+	if app == nil || !c.cfg.IsOwner(user) || empty {
+		log.Printf("ignoring mention in %s from %s: app configured=%t owner=%t empty=%t", channel, user, app != nil, c.cfg.IsOwner(user), empty)
 		return
+	}
+	if text == "" {
+		text = "(See the attached files.)"
 	}
 	log.Printf("new request in %s (%s) ts=%s", channel, app.Key, ts)
 	go func() {
@@ -205,7 +214,25 @@ func (c *Coordinator) NewRequest(channel, user, ts, text string) {
 			opened = fmt.Sprintf("Opened <%s|%s#%d>.%s", url, app.IssueRepo, n, note)
 		}
 		c.say(ctx, r, "", opened)
-		c.enqueue(job{kind: "ba", req: r, text: text})
+		c.enqueue(job{kind: "ba", req: r, text: text + c.saveAttachments(ctx, r, ts, files)})
+	}()
+}
+
+// ReplyFiles is Reply with the files attached to the message (slackbot.FilesHandler). The files are
+// saved to the request's folder first (off the Slack loop), then the reply goes on with a note
+// saying where they are.
+func (c *Coordinator) ReplyFiles(channel, threadTS, user, ts, text string, files []slackbot.File) {
+	if len(files) == 0 {
+		c.Reply(channel, threadTS, user, ts, text)
+		return
+	}
+	r := c.lookup(channel, threadTS)
+	if r == nil || !c.cfg.IsOwner(user) {
+		c.Reply(channel, threadTS, user, ts, text) // logs why it's ignored
+		return
+	}
+	go func() {
+		c.Reply(channel, threadTS, user, ts, strings.TrimSpace(text+c.saveAttachments(c.ctx, r, ts, files)))
 	}()
 }
 
@@ -348,13 +375,18 @@ func (c *Coordinator) system(role string, r *Request) string {
 
 // invoke runs one role turn, resuming its session for this request, and records it.
 func (c *Coordinator) invoke(ctx context.Context, r *Request, role, step, prompt, schema string, out any) error {
+	resume := c.log.Session(r.App.IssueRepo, r.Issue, role)
+	if resume != "" && c.staleSession(r, role) {
+		log.Printf("%s %s (%s): session idle over %d min; starting fresh from the files", r.Key(), role, step, c.cfg.FreshSessionAfter())
+		resume, prompt = "", c.handoff(r)+prompt
+	}
 	o := claude.Opts{
 		Dir:          c.WorkDir(r),
 		Prompt:       prompt,
 		SystemPrompt: c.system(role, r),
 		Model:        c.cfg.Model(role),
 		Schema:       schema,
-		Resume:       c.log.Session(r.App.IssueRepo, r.Issue, role),
+		Resume:       resume,
 		Timeout:      time.Duration(c.cfg.RunTimeoutMinutes) * time.Minute,
 	}
 	if role == RoleBA {
@@ -396,6 +428,35 @@ func (c *Coordinator) invoke(ctx context.Context, r *Request, role, step, prompt
 		return &LimitError{Role: role, Step: step, Resume: t, Err: err}
 	}
 	return fmt.Errorf("%s (%s): %w", roleDisplay[role], step, err)
+}
+
+// staleSession reports whether the engineer's session for r has been idle past
+// fresh_session_after_minutes, so its prompt cache has expired. Only the engineer starts over: its
+// work is all in the files, while the business analyst's conversation holds Phil's answers.
+func (c *Coordinator) staleSession(r *Request, role string) bool {
+	after := c.cfg.FreshSessionAfter()
+	if role != RoleEngineer || after < 0 {
+		return false
+	}
+	at, ok := c.log.SessionUpdated(r.App.IssueRepo, r.Issue, role)
+	return ok && c.now().Sub(at) > time.Duration(after)*time.Minute
+}
+
+// handoff opens a fresh engineer session's prompt: where the request and the work so far are.
+func (c *Coordinator) handoff(r *Request) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "You're continuing work on %s in a new session: the earlier one was set aside because its cache had "+
+		"expired, and reloading it would cost more than catching up. Catch up from the files first:\n"+
+		"- The request: %s/%s/requirements.md, the spec: spec.md, the acceptance tests: tests.md (each only if it exists yet).\n",
+		r.IssueURL, r.App.Repos[0].Name, r.ChangesDir())
+	for _, repo := range r.App.Repos {
+		fmt.Fprintf(&b, "- The work so far in %s: `git status` and `git diff upstream/%s` (committed and uncommitted changes).\n", repo.Name, repo.BaseBranch())
+	}
+	if n := c.attachmentList(r); n != "" {
+		b.WriteString("- Phil's attachments: " + n + "\n")
+	}
+	b.WriteString("\nThen:\n\n")
+	return b.String()
 }
 
 // autoModeUnchecked reports whether a run failed only because auto mode couldn't check a command.
@@ -806,9 +867,18 @@ func (c *Coordinator) poll(ctx context.Context) {
 			if err := c.log.Merged(r.App.IssueRepo, r.Issue, last); err != nil {
 				log.Printf("runlog: %v", err)
 			}
+			migs := c.mergedMigrations(ctx, r)
 			c.setStage(ctx, r, "done")
 			_ = gh.Close(ctx, r.App.IssueRepo, r.Issue, summary)
-			c.say(ctx, r, "", ":rocket: "+summary+" It deploys on merge; check it once it's live.")
+			deploy := " It deploys on merge; check it once it's live."
+			if len(migs) > 0 {
+				deploy = fmt.Sprintf(" It deploys on merge, once the migration%s below %s applied; check it once it's live.",
+					map[bool]string{true: "s", false: ""}[len(migs) > 1], map[bool]string{true: "are", false: "is"}[len(migs) > 1])
+			}
+			c.say(ctx, r, "", ":rocket: "+summary+deploy)
+			for _, m := range migs {
+				c.say(ctx, r, "", migrationNote(m))
+			}
 		}
 	}
 }

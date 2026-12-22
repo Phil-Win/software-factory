@@ -180,7 +180,7 @@ func (d *Desk) answer(ctx context.Context, j job) {
 		d.post(ctx, j.threadTS, part)
 	}
 	d.post(ctx, j.threadTS, fmt.Sprintf("_%d turns · %s · $%.2f API-equivalent · reply here to follow up_",
-		res.NumTurns, res.Ended.Sub(res.Started).Round(time.Second), res.TotalCostUSD))
+		res.NumTurns, res.Ended.Sub(res.Started).Round(time.Second), res.StepCostUSD))
 	d.slack.React(ctx, d.cfg.Channel.ID, j.ts, "white_check_mark")
 }
 

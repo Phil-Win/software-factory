@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,9 +91,13 @@ esac
 	return logf, bin
 }
 
+var sessionSeq atomic.Int64
+
 func result(role string, v any) *claude.Result {
 	b, _ := json.Marshal(v)
-	return &claude.Result{SessionID: "s-" + role, StructuredOutput: b, NumTurns: 1, Usage: claude.Usage{OutputTokens: 100},
+	// A session per fake run: claude reports a session's cost so far, and the run log keeps the
+	// difference, so each fake run's TotalCostUSD stays that run's own cost.
+	return &claude.Result{SessionID: fmt.Sprintf("s-%s-%d", role, sessionSeq.Add(1)), StructuredOutput: b, NumTurns: 1, Usage: claude.Usage{OutputTokens: 100},
 		TotalCostUSD: 0.5, Started: time.Now(), Ended: time.Now()}
 }
 
@@ -319,6 +324,7 @@ case "$1 $2" in
   "issue list") cat ` + bin + `/issues.json ;;
   "pr create") echo https://github.com/o/app1/pull/3 ;;
   "pr view") echo MERGED ;;
+  "api --paginate") cat ` + bin + `/added 2>/dev/null ;;
 esac
 `
 	os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755)

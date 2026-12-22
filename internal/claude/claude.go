@@ -54,6 +54,10 @@ type Result struct {
 	PermissionDenials []json.RawMessage          `json:"permission_denials"`
 	Started           time.Time                  `json:"-"`
 	Ended             time.Time                  `json:"-"`
+
+	// StepCostUSD is this run's own cost. total_cost_usd covers the whole session, so a resumed
+	// session reports earlier runs again; the run log sets this to the difference when it records the run.
+	StepCostUSD float64 `json:"-"`
 }
 
 // Models lists the models the run used, comma-separated.
