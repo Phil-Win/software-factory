@@ -92,11 +92,35 @@ func (c *Coordinator) add(r *Request) {
 }
 
 func (c *Coordinator) enqueue(j job) {
+	c.track(j, +1)
 	select {
 	case c.jobs <- j:
 	default:
+		c.track(j, -1)
 		c.slack.Errorf(c.ctx, c.cfg.LogChannel.ID, "job queue full; dropped %s for %s", j.kind, j.req.Key())
 	}
+}
+
+// track counts a request's outstanding jobs, for the status report: a job counts from enqueue
+// until it finishes, held through a usage-limit pause.
+func (c *Coordinator) track(j job, d int) {
+	if j.req == nil {
+		return
+	}
+	c.mu.Lock()
+	if j.req.pending += d; j.req.pending < 0 {
+		j.req.pending = 0
+	}
+	c.mu.Unlock()
+}
+
+func (c *Coordinator) setRunning(r *Request, on bool) {
+	if r == nil {
+		return
+	}
+	c.mu.Lock()
+	r.running = on
+	c.mu.Unlock()
 }
 
 // Run recovers open requests, then works through jobs one at a time until ctx ends. While
@@ -108,10 +132,31 @@ func (c *Coordinator) Run(ctx context.Context) {
 	defer tick.Stop()
 	var resume <-chan time.Time
 	seq := 0
+	var daily <-chan time.Time
+	lastDaily := time.Time{}
+	scheduleDaily := func() {
+		from := c.now()
+		if !lastDaily.IsZero() && from.Before(lastDaily.Add(time.Minute)) {
+			from = lastDaily.Add(time.Minute) // a timer may fire a moment early: never post twice
+		}
+		if t := c.nextDailyReport(from); !t.IsZero() {
+			daily = c.after(t.Sub(c.now()))
+			log.Printf("daily status report: next at %s", t.Format(time.RFC3339))
+		}
+	}
+	scheduleDaily()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-daily:
+			lastDaily = c.nextDailyReport(c.now().Add(-time.Minute))
+			go func() {
+				if _, err := c.slack.Post(ctx, slackbot.Message{Channel: c.cfg.LogChannel.ID, Text: c.statusReport(ctx, 1)}); err != nil {
+					log.Printf("daily status report: %v", err)
+				}
+			}()
+			scheduleDaily()
 		case <-tick.C:
 			c.enqueue(job{kind: "poll"})
 		case j := <-c.jobs:
@@ -141,11 +186,14 @@ func (c *Coordinator) do(ctx context.Context, j job) {
 		}
 	}()
 	var err error
+	c.setRunning(j.req, true)
 	defer func() {
+		c.setRunning(j.req, false)
 		if j.req != nil && !errors.As(err, new(*LimitError)) {
 			c.mu.Lock()
 			j.req.limitNotified, j.req.taken = false, nil
 			c.mu.Unlock()
+			c.track(j, -1) // done; a job that hit the usage limit is held, still outstanding
 		}
 	}()
 	switch j.kind {
@@ -182,6 +230,11 @@ func (c *Coordinator) NewRequest(channel, user, ts, text string) {
 // NewRequestFiles is NewRequest with the files attached to the message (slackbot.FilesHandler).
 func (c *Coordinator) NewRequestFiles(channel, user, ts, text string, files []slackbot.File) {
 	app := c.cfg.AppByChannel(channel)
+	if days, ok := statusDays(text); ok && len(files) == 0 && c.cfg.IsOwner(user) && (app != nil || channel == c.cfg.LogChannel.ID) {
+		log.Printf("status report requested in %s (%d d)", channel, days)
+		go c.postStatus(channel, ts, days)
+		return
+	}
 	empty := text == "" && len(files) == 0
 	if app == nil || !c.cfg.IsOwner(user) || empty {
 		log.Printf("ignoring mention in %s from %s: app configured=%t owner=%t empty=%t", channel, user, app != nil, c.cfg.IsOwner(user), empty)

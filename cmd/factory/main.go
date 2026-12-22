@@ -20,6 +20,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	_ "time/tzdata" // the report's timezone works on hosts without zoneinfo
 
 	"github.com/Phil-Win/software-factory/internal/claude"
 	"github.com/Phil-Win/software-factory/internal/config"

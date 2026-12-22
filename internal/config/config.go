@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 
 	"gopkg.in/yaml.v3"
@@ -27,8 +28,12 @@ type Config struct {
 	// FreshSessionAfterMinutes: the engineer starts a new session, catching up from the files,
 	// instead of resuming one idle this long. Claude's prompt cache lasts an hour, so resuming
 	// later writes the whole conversation to the cache again. Default 60; negative: always resume.
-	FreshSessionAfterMinutes int   `yaml:"fresh_session_after_minutes"`
-	Apps                     []App `yaml:"apps"`
+	FreshSessionAfterMinutes int `yaml:"fresh_session_after_minutes"`
+	// Timezone (IANA name, default UTC) for times in the status report and for daily_report.
+	Timezone string `yaml:"timezone"`
+	// DailyReport, "HH:MM" in timezone: post the status report to log_channel every day. Empty: off.
+	DailyReport string `yaml:"daily_report"`
+	Apps        []App  `yaml:"apps"`
 }
 
 type Channel struct {
@@ -130,6 +135,14 @@ func (c *Config) validate() error {
 	if c.DataDir == "" || c.ReposDir == "" {
 		errs = append(errs, "data_dir and repos_dir are required")
 	}
+	if _, err := time.LoadLocation(c.Timezone); err != nil {
+		errs = append(errs, fmt.Sprintf("timezone %q: %v", c.Timezone, err))
+	}
+	if c.DailyReport != "" {
+		if _, _, ok := c.DailyReportAt(); !ok {
+			errs = append(errs, fmt.Sprintf("daily_report %q must be HH:MM (24-hour)", c.DailyReport))
+		}
+	}
 	seen := map[string]bool{}
 	for _, a := range c.Apps {
 		if seen[a.Channel.ID] {
@@ -183,6 +196,23 @@ func (c *Config) IsOwner(user string) bool {
 		}
 	}
 	return false
+}
+
+// Location is the configured timezone (UTC when unset or unknown).
+func (c *Config) Location() *time.Location {
+	if loc, err := time.LoadLocation(c.Timezone); err == nil {
+		return loc
+	}
+	return time.UTC
+}
+
+// DailyReportAt parses daily_report ("HH:MM").
+func (c *Config) DailyReportAt() (hour, min int, ok bool) {
+	t, err := time.Parse("15:04", strings.TrimSpace(c.DailyReport))
+	if err != nil {
+		return 0, 0, false
+	}
+	return t.Hour(), t.Minute(), true
 }
 
 // FreshSessionAfter is fresh_session_after_minutes with its default (60); negative means never.

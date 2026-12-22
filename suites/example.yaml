@@ -15,6 +15,8 @@ max_fix_rounds: 3
 poll_minutes: 10
 run_timeout_minutes: 120
 fresh_session_after_minutes: 60   # engineer starts a new session (catching up from files) after this idle; negative: always resume
+timezone: America/New_York        # IANA name for report times; default UTC
+daily_report: "08:00"             # post the status report to log_channel daily at this time; omit to turn off
 models: {}                  # role -> model (business-analyst, engineer, e2e-tester); empty = Claude Code's default
 
 apps:

@@ -125,3 +125,34 @@ func (l *Log) Untracked() ([]Untracked, error) {
 	}
 	return out, rows.Err()
 }
+
+// MergedRequest is a request that merged, for the status report.
+type MergedRequest struct {
+	IssueRepo string
+	Issue     int
+	App       string
+	Title     string
+	URL       string
+	MergedAt  time.Time
+}
+
+// MergedSince lists the requests merged at or after since, newest first.
+func (l *Log) MergedSince(since time.Time) ([]MergedRequest, error) {
+	rows, err := l.db.Query(`SELECT issue_repo, issue, app, COALESCE(title,''), COALESCE(url,''), merged_at FROM requests
+		WHERE outcome='merged' AND merged_at >= ? ORDER BY merged_at DESC`, ts(since))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MergedRequest
+	for rows.Next() {
+		var m MergedRequest
+		var at string
+		if err := rows.Scan(&m.IssueRepo, &m.Issue, &m.App, &m.Title, &m.URL, &at); err != nil {
+			return nil, err
+		}
+		m.MergedAt, _ = time.Parse(time.RFC3339, at)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
