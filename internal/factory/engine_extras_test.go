@@ -137,6 +137,7 @@ func TestStaleEngineerSessionStartsFresh(t *testing.T) {
 	if !e.c.staleSession(r, RoleEngineer) || e.c.staleSession(r, RoleBA) {
 		t.Fatal("after 2 h: want the engineer's session stale and the business analyst's not")
 	}
+	os.WriteFile(filepath.Join(filepath.Dir(e.ghLog), "pr-state"), []byte("OPEN\n"), 0o644) // still under review
 	n := len(e.snapshotCalls())
 	e.c.Reply("C1", "100.1", "U1", "100.9", "Rename it to gadgets")
 	e.waitPost("updated", inThread("100.1", "PR updated"))
@@ -307,5 +308,76 @@ func TestAutoMigrations(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if strings.Contains(merged, "migration") || e.count(inThread("100.1", "card_file_box")) != 0 {
 		t.Errorf("auto migration got a hand-off:\n%s", e.dump())
+	}
+}
+
+// A review reply after every PR has merged closes the request instead of revising (the merged
+// branches are gone from the fork, so a push would fail).
+func TestReviseAfterMergeCloses(t *testing.T) {
+	e := shipFlow(t, false)
+	e.start()
+	e.c.NewRequest("C1", "U1", "100.1", "Add widgets")
+	e.waitPost("gate", inThread("100.1", "Requirements ready"))
+	e.c.Action(actApprove, "o/app1#7", "U1", "C1", "100.1")
+	e.waitPost("pr", inThread("100.1", "PR ready"))
+	n := len(e.snapshotCalls())
+	e.c.Reply("C1", "100.1", "U1", "100.9", "One more tweak")
+	e.waitPost("closed", inThread("100.1", "already merged, so there's nothing left to revise"))
+	e.waitPost("merged", inThread("100.1", ":rocket: Merged."))
+	if calls := e.snapshotCalls(); len(calls) != n {
+		t.Errorf("a role ran after the merge: %d new call(s)", len(calls)-n)
+	}
+	if got := e.c.stage(e.c.lookup("C1", "100.1")); got != "done" {
+		t.Errorf("stage = %q, want done", got)
+	}
+	if logged, _ := os.ReadFile(e.ghLog); !strings.Contains(string(logged), "issue close") {
+		t.Error("the issue wasn't closed")
+	}
+}
+
+// With only some PRs merged, a review reply is refused and the request waits on the rest.
+func TestReviseWithSomeMergedRefuses(t *testing.T) {
+	e := shipFlow(t, false)
+	e.start()
+	e.c.NewRequest("C1", "U1", "100.1", "Add widgets")
+	e.waitPost("gate", inThread("100.1", "Requirements ready"))
+	e.c.Action(actApprove, "o/app1#7", "U1", "C1", "100.1")
+	e.waitPost("pr", inThread("100.1", "PR ready"))
+	r := e.c.lookup("C1", "100.1")
+	e.c.mu.Lock()
+	r.PRs = []string{"https://github.com/o/app1/pull/3", "https://github.com/o/app2/pull/4"}
+	e.c.mu.Unlock()
+	bin := filepath.Dir(e.ghLog)
+	os.WriteFile(filepath.Join(bin, "state-3"), []byte("MERGED\n"), 0o644)
+	os.WriteFile(filepath.Join(bin, "state-4"), []byte("OPEN\n"), 0o644)
+	n := len(e.snapshotCalls())
+	e.c.Reply("C1", "100.1", "U1", "100.9", "One more tweak")
+	msg := e.waitPost("refused", inThread("100.1", "I didn't revise")).Text
+	if !strings.Contains(msg, "https://github.com/o/app1/pull/3 already merged") || !strings.Contains(msg, "(https://github.com/o/app2/pull/4)") {
+		t.Errorf("refusal doesn't name the merged and open PRs: %s", msg)
+	}
+	if calls := e.snapshotCalls(); len(calls) != n {
+		t.Errorf("a role ran: %d new call(s)", len(calls)-n)
+	}
+	if got := e.c.stage(r); got != "pr" {
+		t.Errorf("stage = %q, want pr", got)
+	}
+}
+
+// A request left blocked (say, by a revise that failed because its PRs merged meanwhile) closes
+// on the next poll once every PR is merged.
+func TestPollClosesBlockedMerged(t *testing.T) {
+	e := shipFlow(t, false)
+	e.start()
+	e.c.NewRequest("C1", "U1", "100.1", "Add widgets")
+	e.waitPost("gate", inThread("100.1", "Requirements ready"))
+	e.c.Action(actApprove, "o/app1#7", "U1", "C1", "100.1")
+	e.waitPost("pr", inThread("100.1", "PR ready"))
+	r := e.c.lookup("C1", "100.1")
+	e.c.setStage(e.ctx, r, "blocked")
+	e.c.enqueue(job{kind: "poll"})
+	e.waitPost("merged", inThread("100.1", ":rocket: Merged."))
+	if got := e.c.stage(r); got != "done" {
+		t.Errorf("stage = %q, want done", got)
 	}
 }
