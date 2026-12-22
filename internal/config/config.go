@@ -34,6 +34,77 @@ type Config struct {
 	// DailyReport, "HH:MM" in timezone: post the status report to log_channel every day. Empty: off.
 	DailyReport string `yaml:"daily_report"`
 	Apps        []App  `yaml:"apps"`
+	// DataAccess, optional: read-only MCP servers some roles get (e.g. GET-only views of the apps).
+	DataAccess *DataAccess `yaml:"data_access"`
+}
+
+// DataAccess gives some roles read-only MCP servers. Without it, no role gets any.
+type DataAccess struct {
+	MCPConfig    string   `yaml:"mcp_config"`    // MCP servers JSON; relative to the config file
+	AllowedTools []string `yaml:"allowed_tools"` // mcp__<server>[__<tool>]; added to the analyst's allow-list
+	Roles        []string `yaml:"roles"`         // business-analyst, engineer, tester (or e2e-tester)
+}
+
+// dataRoles maps the role names data_access.roles accepts to the engine's role names.
+var dataRoles = map[string]string{
+	"business-analyst": "business-analyst",
+	"engineer":         "engineer",
+	"tester":           "e2e-tester",
+	"e2e-tester":       "e2e-tester",
+}
+
+// DataAccessFor returns the data_access block when role (business-analyst, engineer, e2e-tester;
+// tester also works) is listed in it, or nil.
+func (c *Config) DataAccessFor(role string) *DataAccess {
+	if c == nil || c.DataAccess == nil {
+		return nil
+	}
+	want, ok := dataRoles[role]
+	if !ok {
+		return nil
+	}
+	for _, r := range c.DataAccess.Roles {
+		if dataRoles[r] == want {
+			return c.DataAccess
+		}
+	}
+	return nil
+}
+
+func (d *DataAccess) validate() []string {
+	var errs []string
+	add := func(f string, a ...any) { errs = append(errs, "data_access: "+fmt.Sprintf(f, a...)) }
+	if d.MCPConfig == "" {
+		add("mcp_config is required")
+	}
+	if len(d.AllowedTools) == 0 {
+		add("allowed_tools is required (e.g. [mcp__shop])")
+	}
+	valid := true
+	for _, t := range d.AllowedTools {
+		if !validMCPTool(t) {
+			add("allowed_tools: %q is not an MCP tool (mcp__<server>[__<tool>])", t)
+			valid = false
+		}
+	}
+	if d.MCPConfig != "" {
+		if _, err := MCPServers(d.MCPConfig); err != nil {
+			add("%v", err)
+		} else if valid {
+			if err := CheckMCPTools(d.MCPConfig, d.AllowedTools); err != nil {
+				add("%v", err)
+			}
+		}
+	}
+	if len(d.Roles) == 0 {
+		add("roles is required (business-analyst, engineer, tester)")
+	}
+	for _, r := range d.Roles {
+		if _, ok := dataRoles[r]; !ok {
+			add("roles: unknown role %q (business-analyst, engineer, tester)", r)
+		}
+	}
+	return errs
 }
 
 type Channel struct {
@@ -106,6 +177,9 @@ func Load(path string) (*Config, error) {
 	if c.RulesFile != "" && !filepath.IsAbs(c.RulesFile) {
 		c.RulesFile = filepath.Join(filepath.Dir(path), c.RulesFile)
 	}
+	if d := c.DataAccess; d != nil && d.MCPConfig != "" && !filepath.IsAbs(d.MCPConfig) {
+		d.MCPConfig = filepath.Join(filepath.Dir(path), d.MCPConfig)
+	}
 	if c.MaxFixRounds == 0 {
 		c.MaxFixRounds = 3
 	}
@@ -175,6 +249,9 @@ func (c *Config) validate() error {
 				errs = append(errs, fmt.Sprintf("app %q: repo needs name, upstream and fork", a.Key))
 			}
 		}
+	}
+	if c.DataAccess != nil {
+		errs = append(errs, c.DataAccess.validate()...)
 	}
 	if len(errs) > 0 {
 		return fmt.Errorf("config: %s", strings.Join(errs, "; "))
