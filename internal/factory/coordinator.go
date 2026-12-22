@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -351,6 +352,22 @@ func (c *Coordinator) Reply(channel, threadTS, user, ts, text string) {
 	}
 }
 
+// placeholderRE matches a <...> placeholder such as <local test database URL>: a < directly
+// followed by a letter, then a > with no space before it. Redirects (`< in`, `<in >out`, `2>&1`)
+// don't match.
+var placeholderRE = regexp.MustCompile(`<[A-Za-z]([^<>\n]*[^\s<>])?>`)
+
+// placeholderCommands returns the test commands that contain a placeholder, as "repo: command".
+func placeholderCommands(cmds []TestCommand) []string {
+	var bad []string
+	for _, t := range cmds {
+		if placeholderRE.MatchString(t.Command) {
+			bad = append(bad, "`"+t.Repo+": "+t.Command+"`")
+		}
+	}
+	return bad
+}
+
 // retryJob is the job a `retry` runs for a blocked request.
 func (c *Coordinator) retryJob(r *Request) job {
 	switch {
@@ -672,6 +689,17 @@ func (c *Coordinator) stepBuild(ctx context.Context, r *Request) error {
 	if t.Status == "blocked" {
 		return c.blocked(ctx, r, RoleTester, t.Summary)
 	}
+	if bad := placeholderCommands(t.Commands); len(bad) > 0 {
+		if err := c.invoke(ctx, r, RoleTester, "tests-commands", fmt.Sprintf(
+			"The coordinator runs each test command exactly as written, and these contain placeholders: %s. "+
+				"Return commands that run as they are, with no <...> placeholders and no secrets or database URLs: tests that need "+
+				"one skip without it here and CI runs them.", strings.Join(bad, "; ")), schemaTester, &t); err != nil {
+			return err
+		}
+		if bad := placeholderCommands(t.Commands); len(bad) > 0 {
+			return c.blocked(ctx, r, RoleTester, "The test commands still contain placeholders, so they can't run: "+strings.Join(bad, "; "))
+		}
+	}
 	r.Tests = t.Commands
 	c.say(ctx, r, RoleTester, "Acceptance tests written. "+t.Summary)
 
@@ -715,10 +743,37 @@ func (c *Coordinator) hasWork(r *Request) bool {
 	return false
 }
 
+// syncBases moves each changed repo's work onto the latest upstream/<base> (see syncBase) and
+// says so in the thread. A conflict blocks the request; ok is false then (err is the step's error).
+func (c *Coordinator) syncBases(ctx context.Context, r *Request) (ok bool, err error) {
+	var moved []string
+	for _, repo := range r.App.Repos {
+		dir := c.repoDir(r, repo)
+		if !changed(ctx, dir, repo.BaseBranch()) {
+			continue
+		}
+		m, serr := syncBase(ctx, dir, repo.BaseBranch())
+		if serr != nil {
+			return false, c.blocked(ctx, r, RoleEngineer, fmt.Sprintf("I couldn't move the %s work onto the latest `upstream/%s`: %v. "+
+				"Nothing was lost; the work is as it was. Tell me how to resolve it, then `retry`.", repo.Name, repo.BaseBranch(), serr))
+		}
+		if m {
+			moved = append(moved, fmt.Sprintf("%s onto `upstream/%s`", repo.Name, repo.BaseBranch()))
+		}
+	}
+	if len(moved) > 0 {
+		c.say(ctx, r, "", "The base moved since this work started, so I moved "+strings.Join(moved, ", ")+" before checking it.")
+	}
+	return true, nil
+}
+
 // stepResume picks a build up where it stopped: if the checks pass and the business analyst
 // already passed it, ship; otherwise go through the fix rounds and the final check again.
 func (c *Coordinator) stepResume(ctx context.Context, r *Request) error {
 	c.setStage(ctx, r, "build")
+	if ok, err := c.syncBases(ctx, r); !ok {
+		return err
+	}
 	if ok, _ := c.checks(ctx, r); ok {
 		if h, why, found := c.log.GetEstimate(r.App.IssueRepo, r.Issue); found {
 			c.say(ctx, r, "", "Resuming: the checks still pass, so I'm pushing and opening the PR(s).")
@@ -749,6 +804,9 @@ func (c *Coordinator) stepRevise(ctx context.Context, r *Request, feedback strin
 // verifyAndShip runs the checks and the BA's final check, with fix rounds, then pushes and
 // opens (or updates) the PRs.
 func (c *Coordinator) verifyAndShip(ctx context.Context, r *Request, commitMsg string) error {
+	if ok, err := c.syncBases(ctx, r); !ok {
+		return err
+	}
 	var check baCheckOut
 	for round := 1; ; round++ {
 		ok, report := c.checks(ctx, r)
