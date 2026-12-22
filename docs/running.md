@@ -47,6 +47,14 @@ negative: always resume), its next step starts a new session that catches up fro
 requirements, spec, tests, `git diff upstream/<base>` and any attachments. The business analyst
 always resumes, since its conversation holds Phil's answers.
 
+**Status report.** Mention the factory with `status` (top level, in an app channel or the log
+channel) and it answers in a thread: *Waiting on you* (questions to answer, requirements to approve,
+PRs to review and merge, blocked requests), *In progress* (running, queued, or held for the usage
+limit) and *Shipped* (merged in the last 24 h; `status 7d` for 7 days). Each line links the request's
+thread, its issue and its PRs. Only owners get an answer, and a `status` mention never opens a
+request (a longer message that starts with "status" still does). With `daily_report: "HH:MM"` (in
+`timezone`, default UTC) the same report goes to the log channel every day.
+
 While a step runs, Phil's replies are saved as notes for the next step. When blocked, reply with
 guidance, then `retry`.
 

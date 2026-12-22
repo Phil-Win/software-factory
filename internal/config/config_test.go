@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadExample(t *testing.T) {
@@ -156,5 +157,29 @@ func TestRunningDocDescribesBase(t *testing.T) {
 	}
 	if !strings.Contains(row, "main") {
 		t.Errorf("the `base` description should give its default (main): %q", row)
+	}
+}
+
+func TestTimezoneAndDailyReport(t *testing.T) {
+	base := "suite: x\nowners: [U1]\nlog_channel: {id: C1}\ndata_dir: /d\nrepos_dir: /r\n"
+	load := func(extra string) (*Config, error) {
+		p := filepath.Join(t.TempDir(), "s.yaml")
+		os.WriteFile(p, []byte(base+extra), 0o644)
+		return Load(p)
+	}
+	c, err := load("timezone: America/New_York\ndaily_report: \"08:00\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, m, ok := c.DailyReportAt(); !ok || h != 8 || m != 0 || c.Location().String() != "America/New_York" {
+		t.Fatalf("got %d:%d %v %s", h, m, ok, c.Location())
+	}
+	if c, err := load(""); err != nil || c.Location() != time.UTC || c.DailyReport != "" {
+		t.Fatalf("defaults: %v %v", err, c)
+	}
+	for _, bad := range []string{"timezone: Mars/Olympus\n", "daily_report: \"8am\"\n", "daily_report: \"25:00\"\n"} {
+		if _, err := load(bad); err == nil {
+			t.Errorf("%q: want an error", bad)
+		}
 	}
 }
