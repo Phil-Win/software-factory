@@ -177,6 +177,52 @@ func changed(ctx context.Context, dir, base string) bool {
 	return k > 0
 }
 
+// syncBase moves a worktree's work onto the latest upstream/<base> when the base has moved
+// since the work started, so a PR never carries (or re-proposes) what has merged meanwhile.
+// Uncommitted edits ride along in a temporary commit and come back uncommitted. On a conflict
+// the worktree is put back as it was and an error says so. moved reports whether it rebased.
+func syncBase(ctx context.Context, dir, base string) (moved bool, err error) {
+	if _, err := git(ctx, dir, "fetch", "-q", "upstream"); err != nil {
+		return false, err
+	}
+	if _, err := git(ctx, dir, "merge-base", "--is-ancestor", "upstream/"+base, "HEAD"); err == nil {
+		return false, nil
+	}
+	wip := false
+	if s, _ := git(ctx, dir, "status", "--porcelain"); s != "" {
+		if _, err := git(ctx, dir, "add", "-A"); err != nil {
+			return false, err
+		}
+		if _, err := git(ctx, dir, "commit", "-q", "--no-verify", "-m", "factory: work in progress"); err != nil {
+			return false, err
+		}
+		wip = true
+	}
+	unwip := func() {
+		if wip {
+			git(ctx, dir, "reset", "-q", "--soft", "HEAD~1")
+			git(ctx, dir, "reset", "-q")
+		}
+	}
+	if _, rerr := git(ctx, dir, "rebase", "-q", "upstream/"+base); rerr != nil {
+		git(ctx, dir, "rebase", "--abort")
+		unwip()
+		files, _ := git(ctx, dir, "diff", "--name-only", "HEAD", "upstream/"+base)
+		return false, fmt.Errorf("upstream/%s has moved and the work conflicts with it; files that differ: %s", base, firstLines(files, 15))
+	}
+	unwip()
+	return true, nil
+}
+
+// firstLines joins up to n lines of s with ", ", noting how many more there were.
+func firstLines(s string, n int) string {
+	l := strings.Fields(s)
+	if len(l) > n {
+		return strings.Join(l[:n], ", ") + fmt.Sprintf(" and %d more", len(l)-n)
+	}
+	return strings.Join(l, ", ")
+}
+
 // commitAll commits any remaining edits.
 func commitAll(ctx context.Context, dir, msg string) error {
 	if _, err := git(ctx, dir, "add", "-A"); err != nil {

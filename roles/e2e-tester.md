@@ -16,6 +16,9 @@ request's branch.
 - Describe the tests in `tests.md` in the change folder: what each covers and which criterion.
 - Return the exact command(s) that run the new tests, per repo folder, e.g.
   `{"repo": "api", "command": "go test ./internal/orders -run TestOrderExport"}`.
+  The coordinator runs each command exactly as written, so it must run as it is: no `<...>`
+  placeholders, secrets or database URLs. Tests that need a database or a secret skip without it
+  here, and CI runs them.
 - Don't change application code.
 
 ## Live data
