@@ -26,7 +26,12 @@ sudo chown -R root:root /opt/software-factory
 sudo install -m 0644 /opt/software-factory/deploy/data-desk@.service /etc/systemd/system/
 P="$H/.local/bin:/usr/local/bin:/usr/bin:/bin"
 printf '[Service]\nUser=%s\nEnvironment=PATH=%s HOME=%s\n' "$U" "$P" "$H" | sudo tee "/etc/systemd/system/data-desk@$S.service.d/host.conf" >/dev/null
-sudo chgrp "$U" /etc/data-desk && sudo chmod 750 /etc/data-desk
+# Several desks can share a host: the folder is root's and can't be listed (0711), and each suite's
+# own files (<suite>.yaml, <suite>.env, backups) are readable by that desk's user only.
+sudo chown root:root /etc/data-desk && sudo chmod 0711 /etc/data-desk
+for f in /etc/data-desk/"$S".*; do
+  [[ -e $f ]] && sudo chown root:"$U" "$f" && sudo chmod 0640 "$f"
+done
 sudo systemctl daemon-reload
 rm -f /tmp/data-desk-engine.tgz
 echo "installed to /opt/software-factory; unit data-desk@$S runs as $U"
