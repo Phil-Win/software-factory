@@ -231,6 +231,9 @@ Install it with `deploy/install-desk.sh <ssh-host> <linux-user> <suite>`. It ins
 (`suites/example.desk.yaml` shows the format) and the tokens in `/etc/data-desk/<suite>.env`:
 `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN` for the Data Desk app, plus the app tokens the MCP
 servers read. `factory desk -check` checks the config, the MCP servers file and the channels.
+One host can run several suites' desks, each as its own Linux user: `/etc/data-desk` is root's and
+unlistable (0711), and `install-desk.sh` makes each suite's `<suite>.*` files root:`<user>` 0640, so a
+desk can read only its own config and tokens. Each desk user needs its own Claude login.
 
 The run log is `<data_dir>/factory.db`: each question is a row in `desk_questions`, and each
 answer or follow-up a row in `runs` (app `desk`, issue repo `desk:<channel id>`, issue = the
