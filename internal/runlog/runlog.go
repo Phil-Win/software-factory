@@ -88,7 +88,73 @@ func Open(dataDir, suite string) (*Log, error) {
 			return nil, fmt.Errorf("runlog schema: %w", err)
 		}
 	}
+	if err := upgrade(db); err != nil {
+		return nil, fmt.Errorf("runlog upgrade: %w", err)
+	}
 	return &Log{db: db, suite: suite}, nil
+}
+
+// upgrade brings an older run log's data up to date, once (PRAGMA user_version).
+//
+// Version 1: runs.cost_usd is each run's own cost. Before it, a resumed session's row held the
+// session's total so far (claude's total_cost_usd), so sums counted earlier runs again. Rows are
+// rewritten to the increase over the session's highest earlier total.
+func upgrade(db *sql.DB) error {
+	var v int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+		return err
+	}
+	if v >= 1 {
+		return nil
+	}
+	rows, err := db.Query(`SELECT id, session_id, COALESCE(cost_usd,0) FROM runs WHERE COALESCE(session_id,'') <> '' ORDER BY id`)
+	if err != nil {
+		return err
+	}
+	type fix struct {
+		id   int64
+		cost float64
+	}
+	var fixes []fix
+	high := map[string]float64{}
+	for rows.Next() {
+		var id int64
+		var sid string
+		var cost float64
+		if err := rows.Scan(&id, &sid, &cost); err != nil {
+			rows.Close()
+			return err
+		}
+		step := cost - high[sid]
+		if step < 0 {
+			step = 0
+		}
+		if cost > high[sid] {
+			high[sid] = cost
+		}
+		if step != cost {
+			fixes = append(fixes, fix{id, step})
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	for _, f := range fixes {
+		if _, err := tx.Exec(`UPDATE runs SET cost_usd=? WHERE id=?`, f.cost, f.id); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+	if _, err := tx.Exec(`PRAGMA user_version = 1`); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
 }
 
 func (l *Log) Close() error { return l.db.Close() }
@@ -101,10 +167,21 @@ func (l *Log) Suite() string { return l.suite }
 
 func ts(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
-// Run records one role run. r may be partly filled when the run failed.
+// Run records one role run. r may be partly filled when the run failed. It sets r.StepCostUSD:
+// the run's own cost, which is what cost_usd holds (see upgrade).
 func (l *Log) Run(app, issueRepo string, issue int, role, step string, r *claude.Result, runErr error) error {
 	if r == nil {
 		r = &claude.Result{Started: time.Now(), Ended: time.Now()}
+	}
+	r.StepCostUSD = r.TotalCostUSD
+	if r.SessionID != "" {
+		var before float64
+		if err := l.db.QueryRow(`SELECT COALESCE(SUM(cost_usd),0) FROM runs WHERE session_id=?`, r.SessionID).Scan(&before); err != nil {
+			return err
+		}
+		if r.StepCostUSD -= before; r.StepCostUSD < 0 {
+			r.StepCostUSD = 0
+		}
 	}
 	errText := ""
 	if runErr != nil {
@@ -117,7 +194,7 @@ func (l *Log) Run(app, issueRepo string, issue int, role, step string, r *claude
 		l.suite, app, issueRepo, issue, role, step, r.SessionID, r.Models(),
 		ts(r.Started), ts(r.Ended), r.DurationMS, r.NumTurns,
 		r.Usage.InputTokens, r.Usage.OutputTokens, r.Usage.CacheCreationInputTokens, r.Usage.CacheReadInputTokens,
-		r.TotalCostUSD, len(r.PermissionDenials), runErr != nil || r.IsError, errText)
+		r.StepCostUSD, len(r.PermissionDenials), runErr != nil || r.IsError, errText)
 	return err
 }
 
@@ -125,6 +202,16 @@ func (l *Log) Session(issueRepo string, issue int, role string) string {
 	var s string
 	_ = l.db.QueryRow(`SELECT session_id FROM sessions WHERE issue_repo=? AND issue=? AND role=?`, issueRepo, issue, role).Scan(&s)
 	return s
+}
+
+// SessionUpdated returns when a role's session for a request last finished a run.
+func (l *Log) SessionUpdated(issueRepo string, issue int, role string) (time.Time, bool) {
+	var s string
+	if err := l.db.QueryRow(`SELECT updated_at FROM sessions WHERE issue_repo=? AND issue=? AND role=?`, issueRepo, issue, role).Scan(&s); err != nil {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	return t, err == nil
 }
 
 func (l *Log) SetSession(issueRepo string, issue int, role, id string) error {

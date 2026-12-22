@@ -24,7 +24,11 @@ type Config struct {
 	MaxFixRounds      int               `yaml:"max_fix_rounds"`
 	PollMinutes       int               `yaml:"poll_minutes"` // how often to check open PRs
 	RunTimeoutMinutes int               `yaml:"run_timeout_minutes"`
-	Apps              []App             `yaml:"apps"`
+	// FreshSessionAfterMinutes: the engineer starts a new session, catching up from the files,
+	// instead of resuming one idle this long. Claude's prompt cache lasts an hour, so resuming
+	// later writes the whole conversation to the cache again. Default 60; negative: always resume.
+	FreshSessionAfterMinutes int   `yaml:"fresh_session_after_minutes"`
+	Apps                     []App `yaml:"apps"`
 }
 
 type Channel struct {
@@ -49,6 +53,21 @@ type Repo struct {
 	Fork     string   `yaml:"fork"`     // owner/name the machine user pushes to
 	Checks   []string `yaml:"checks"`   // shell commands that must pass, run in the repo
 	Base     string   `yaml:"base"`     // branch on upstream that work starts from and PRs target; default main
+
+	// Migrations, when set: once a request's PRs merge, each migration file the PR added is posted
+	// in the thread with the commands that apply it, and a line to hand it to Claude instead.
+	Migrations *Migrations `yaml:"migrations"`
+}
+
+// Migrations says where a repo's database migrations live and how Phil applies one. The factory
+// only posts these; it never runs them.
+type Migrations struct {
+	Dir string `yaml:"dir"` // folder in the repo, e.g. "migrations"
+	// Apply is the commands that apply one migration, posted as is with {number} (the file name's
+	// leading digits), {file} (its path in the repo) and {sql} (its Up section) filled in.
+	Apply string `yaml:"apply"`
+	// Target names where it's applied, for the hand-off line, e.g. "the production core database on CT 114".
+	Target string `yaml:"target"`
 }
 
 // DefaultBase is a repo's base branch when its config leaves base blank.
@@ -88,6 +107,7 @@ func Load(path string) (*Config, error) {
 	if c.RunTimeoutMinutes == 0 {
 		c.RunTimeoutMinutes = 120
 	}
+
 	return &c, c.validate()
 }
 
@@ -120,6 +140,9 @@ func (c *Config) validate() error {
 			// base goes into git and gh arguments: no spaces, and never readable as an option.
 			if b := r.BaseBranch(); strings.ContainsFunc(b, unicode.IsSpace) || strings.HasPrefix(b, "-") {
 				errs = append(errs, fmt.Sprintf("app %q: repo %q: base %q must not contain whitespace or start with \"-\"", a.Key, r.Name, b))
+			}
+			if m := r.Migrations; m != nil && strings.Trim(m.Dir, "/ ") == "" {
+				errs = append(errs, fmt.Sprintf("app %q: repo %q: migrations.dir is required", a.Key, r.Name))
 			}
 		}
 		if !a.Enabled {
@@ -160,6 +183,14 @@ func (c *Config) IsOwner(user string) bool {
 		}
 	}
 	return false
+}
+
+// FreshSessionAfter is fresh_session_after_minutes with its default (60); negative means never.
+func (c *Config) FreshSessionAfter() int {
+	if c.FreshSessionAfterMinutes == 0 {
+		return 60
+	}
+	return c.FreshSessionAfterMinutes
 }
 
 // Model returns the configured model for a role, or "" for Claude Code's default.

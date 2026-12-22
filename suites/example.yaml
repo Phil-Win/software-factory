@@ -14,6 +14,7 @@ rules_file: example.rules.md             # relative to this file
 max_fix_rounds: 3
 poll_minutes: 10
 run_timeout_minutes: 120
+fresh_session_after_minutes: 60   # engineer starts a new session (catching up from files) after this idle; negative: always resume
 models: {}                  # role -> model (business-analyst, engineer, e2e-tester); empty = Claude Code's default
 
 apps:
@@ -33,6 +34,13 @@ apps:
           - test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
           - go vet ./...
           - go test ./...
+        migrations:                     # optional: posted in the thread, with these commands, once the PR merges
+          dir: migrations
+          target: the production shop database
+          apply: |
+            psql "$SHOP_DB" -v ON_ERROR_STOP=1 <<'SQL'
+            {sql}
+            SQL
       - name: shop-web
         upstream: example-org/shop-web
         fork: example-machine-user/shop-web

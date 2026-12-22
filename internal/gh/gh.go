@@ -180,3 +180,40 @@ func PRChecks(ctx context.Context, url string) string {
 	out, _ := run(ctx, "", "pr", "checks", url, "--json", "bucket", "--jq", `group_by(.bucket) | map("\(.[0].bucket): \(length)") | join(", ")`)
 	return out
 }
+
+// AddedFiles lists the files a PR adds (not changes), from its URL.
+func AddedFiles(ctx context.Context, url string) ([]string, error) {
+	repo, n, ok := ParsePRURL(url)
+	if !ok {
+		return nil, fmt.Errorf("not a PR URL: %s", url)
+	}
+	out, err := run(ctx, "", "api", "--paginate", fmt.Sprintf("repos/%s/pulls/%d/files", repo, n),
+		"--jq", `.[] | select(.status == "added") | .filename`)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			files = append(files, l)
+		}
+	}
+	return files, nil
+}
+
+// ParsePRURL splits https://github.com/<owner>/<repo>/pull/<n>.
+func ParsePRURL(url string) (repo string, n int, ok bool) {
+	rest, found := strings.CutPrefix(url, "https://github.com/")
+	if !found {
+		return "", 0, false
+	}
+	f := strings.Split(strings.TrimRight(rest, "/"), "/")
+	if len(f) != 4 || f[2] != "pull" {
+		return "", 0, false
+	}
+	n, err := strconv.Atoi(f[3])
+	if err != nil || n <= 0 {
+		return "", 0, false
+	}
+	return f[0] + "/" + f[1], n, true
+}
