@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -205,13 +207,87 @@ func syncBase(ctx context.Context, dir, base string) (moved bool, err error) {
 		}
 	}
 	if _, rerr := git(ctx, dir, "rebase", "-q", "upstream/"+base); rerr != nil {
+		files, _ := git(ctx, dir, "diff", "--name-only", "--diff-filter=U")
 		git(ctx, dir, "rebase", "--abort")
 		unwip()
-		files, _ := git(ctx, dir, "diff", "--name-only", "HEAD", "upstream/"+base)
-		return false, fmt.Errorf("upstream/%s has moved and the work conflicts with it; files that differ: %s", base, firstLines(files, 15))
+		return false, &baseConflict{Base: base, Files: strings.Fields(files)}
 	}
 	unwip()
 	return true, nil
+}
+
+// baseConflict is syncBase's error when the work doesn't apply onto the moved base: Files are the
+// ones git couldn't merge.
+type baseConflict struct {
+	Base  string
+	Files []string
+}
+
+func (e *baseConflict) Error() string {
+	return fmt.Sprintf("the work conflicts with upstream/%s in %s", e.Base, firstLines(strings.Join(e.Files, "\n"), 15))
+}
+
+// rebaseInProgress reports whether a rebase was left unfinished in dir.
+func rebaseInProgress(ctx context.Context, dir string) bool {
+	for _, d := range []string{"rebase-merge", "rebase-apply"} {
+		p, err := git(ctx, dir, "rev-parse", "--git-path", d)
+		if err != nil {
+			continue
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(dir, p)
+		}
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+var migrationNumber = regexp.MustCompile(`^(\d+)`)
+
+// migrationClashes lists the migrations the work adds directly in migDir (committed, staged or
+// untracked) whose leading number upstream/<base> already uses for another file, as
+// "<new file> (upstream/<base> has <its file>)". Duplicates already on the base aren't the work's.
+func migrationClashes(ctx context.Context, dir, base, migDir string) []string {
+	migDir = strings.Trim(migDir, "/ ")
+	if migDir == "" {
+		return nil
+	}
+	have := map[string][]string{} // number -> base files
+	list, _ := git(ctx, dir, "ls-tree", "--name-only", "upstream/"+base, migDir+"/")
+	for _, f := range strings.Fields(list) {
+		name := filepath.Base(f)
+		if m := migrationNumber.FindString(name); m != "" {
+			have[m] = append(have[m], name)
+		}
+	}
+	added := map[string]bool{}
+	for _, args := range [][]string{
+		{"diff", "--name-only", "--diff-filter=A", "upstream/" + base + "...HEAD"},
+		{"diff", "--cached", "--name-only", "--diff-filter=A", "HEAD"},
+		{"ls-files", "--others", "--exclude-standard"},
+	} {
+		out, _ := git(ctx, dir, args...)
+		for _, f := range strings.Fields(out) {
+			if filepath.Dir(f) == migDir {
+				added[f] = true
+			}
+		}
+	}
+	var out []string
+	for f := range added {
+		name := filepath.Base(f)
+		m := migrationNumber.FindString(name)
+		for _, b := range have[m] {
+			if m != "" && b != name {
+				out = append(out, fmt.Sprintf("%s (upstream/%s has %s)", f, base, b))
+				break
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // firstLines joins up to n lines of s with ", ", noting how many more there were.
