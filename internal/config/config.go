@@ -73,6 +73,9 @@ type Migrations struct {
 	Apply string `yaml:"apply"`
 	// Target names where it's applied, for the hand-off line, e.g. "the production core database on CT 114".
 	Target string `yaml:"target"`
+	// Auto: the app applies its own migrations when it starts, so there's nothing to run: the
+	// delivery message only says so, and nothing is posted on merge.
+	Auto bool `yaml:"auto"`
 }
 
 // DefaultBase is a repo's base branch when its config leaves base blank.
