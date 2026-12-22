@@ -3,6 +3,7 @@ package factory
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -174,7 +175,7 @@ func TestMergedMigrationHandoff(t *testing.T) {
 	for _, want := range []string{
 		"`migrations/0005_add_widgets.sql`",
 		"*Run it yourself:*\n```psql <<'SQL'\nCREATE TABLE widgets (id int);\nSQL\nrelease 0005```",
-		"*Or hand it to Claude:*\n```Apply migration 0005 (migrations/0005_add_widgets.sql in o/app1, merged in https://github.com/o/app1/pull/3) to the test database",
+		"*Or hand it to the homelab admin* (Claude on agent1):\n```Apply migration 0005 (migrations/0005_add_widgets.sql in o/app1, https://github.com/o/app1/pull/3) to the test database and check it went in.```",
 	} {
 		if !strings.Contains(note, want) {
 			t.Errorf("migration note lacks %q:\n%s", want, note)
@@ -185,7 +186,7 @@ func TestMergedMigrationHandoff(t *testing.T) {
 	}
 }
 
-// Without a migrations config, a merge posts nothing extra.
+// Without a migrations config, a migration still gets its SQL and a hand-off, with no commands.
 func TestMergedNoMigrationConfig(t *testing.T) {
 	e := shipFlow(t, true)
 	os.WriteFile(filepath.Join(filepath.Dir(e.ghLog), "added"), []byte("migrations/0005_add_widgets.sql\n"), 0o644)
@@ -195,10 +196,71 @@ func TestMergedNoMigrationConfig(t *testing.T) {
 	e.c.Action(actApprove, "o/app1#7", "U1", "C1", "100.1")
 	e.waitPost("pr", inThread("100.1", "PR ready"))
 	e.c.enqueue(job{kind: "poll"})
-	merged := e.waitPost("merged", inThread("100.1", ":rocket: Merged."))
-	time.Sleep(200 * time.Millisecond)
-	if strings.Contains(merged.Text, "migration") || e.count(inThread("100.1", "Apply migration")) != 0 {
-		t.Fatalf("no migrations config, but a migration was posted:\n%s", e.dump())
+	e.waitPost("merged", inThread("100.1", ":rocket: Merged."))
+	note := e.waitPost("migration", inThread("100.1", "*Apply migration 0005*")).Text
+	for _, want := range []string{"no apply commands are configured for app1, so apply it to the app1 database by hand",
+		"```CREATE TABLE widgets (id int);```", "*Or hand it to the homelab admin*"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("note lacks %q:\n%s", want, note)
+		}
+	}
+	if strings.Contains(note, "Run it yourself") {
+		t.Errorf("no config, but commands were posted:\n%s", note)
+	}
+}
+
+// At delivery the PR-ready message says how many migrations there are, each is posted with its
+// commands and a hand-off, and a change without migrations says nothing about them.
+func TestDeliveryMigrations(t *testing.T) {
+	for _, withMig := range []bool{true, false} {
+		t.Run(fmt.Sprint("migration=", withMig), func(t *testing.T) {
+			e := shipFlow(t, withMig)
+			e.cfg.Apps[0].Repos[0].Migrations = &config.Migrations{Dir: "migrations", Target: "the test database",
+				Apply: "psql <<'SQL'\n{sql}\nSQL\nrelease {number}"}
+			e.start()
+			e.c.NewRequest("C1", "U1", "100.1", "Add widgets")
+			e.waitPost("gate", inThread("100.1", "Requirements ready"))
+			e.c.Action(actApprove, "o/app1#7", "U1", "C1", "100.1")
+			ready := e.waitPost("pr", inThread("100.1", "PR ready")).Text
+			if strings.Contains(ready, "Migrations, if any") {
+				t.Errorf("old migration line:\n%s", ready)
+			}
+			if !withMig {
+				time.Sleep(200 * time.Millisecond)
+				if strings.Contains(ready, "migration") || e.count(inThread("100.1", "card_file_box")) != 0 {
+					t.Errorf("no migration, but one was mentioned:\n%s", e.dump())
+				}
+				return
+			}
+			if !strings.Contains(ready, "• 1 migration to apply after merging: commands and an admin hand-off below.") {
+				t.Errorf("PR ready lacks the migration line:\n%s", ready)
+			}
+			note := e.waitPost("note", inThread("100.1", "*Migration 0005 to apply after you merge*")).Text
+			for _, want := range []string{"<https://github.com/o/app1/pull/3|the app1 PR>", "`migrations/0005_add_widgets.sql`",
+				"*Run it yourself:*\n```psql <<'SQL'\nCREATE TABLE widgets (id int);\nSQL\nrelease 0005```",
+				"```Once it's merged, apply migration 0005 (migrations/0005_add_widgets.sql in o/app1, https://github.com/o/app1/pull/3) to the test database and check it went in.```"} {
+				if !strings.Contains(note, want) {
+					t.Errorf("delivery note lacks %q:\n%s", want, note)
+				}
+			}
+		})
+	}
+}
+
+func TestPRBodyMigrations(t *testing.T) {
+	repo := config.Repo{Name: "core", Upstream: "o/core", Checks: []string{"go test ./..."},
+		Migrations: &config.Migrations{Dir: "migrations", Target: "prod", Apply: "apply {sql}\nrelease {number}"}}
+	r := &Request{App: &config.App{Repos: []config.Repo{repo}}, IssueURL: "https://github.com/o/core/issues/1", Slug: "x", Date: "2026-12-22"}
+	c := &Coordinator{}
+	body := c.prBody(r, repo, baCheckOut{Notes: "ok"}, []migration{{Repo: repo, File: "migrations/0009_a.sql", Number: "0009", SQL: "CREATE a;"}})
+	for _, want := range []string{"## Migrations to apply after merging", "**Migration 0009 to apply after you merge** the core PR: `migrations/0009_a.sql`.",
+		"**Run it yourself:**\n\n```\napply CREATE a;\nrelease 0009\n```", "**Or hand it to the homelab admin** (Claude on agent1):"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("PR body lacks %q:\n%s", want, body)
+		}
+	}
+	if body2 := c.prBody(r, repo, baCheckOut{Notes: "ok"}, nil); !strings.Contains(body2, "No migrations.") {
+		t.Errorf("no migrations: %s", body2)
 	}
 }
 
@@ -217,12 +279,33 @@ func TestUpSQL(t *testing.T) {
 func TestMigrationNoteLongSQL(t *testing.T) {
 	m := migration{Repo: config.Repo{Name: "core", Upstream: "o/core", Migrations: &config.Migrations{Dir: "migrations", Apply: "run {sql}"}},
 		PR: "https://github.com/o/core/pull/9", File: "migrations/0200_big.sql", Number: "0200", SQL: strings.Repeat("x", maxMigrationPost+1)}
-	note := migrationNote(m)
-	if strings.Contains(note, "Run it yourself") || !strings.Contains(note, "too long to post here") || !strings.Contains(note, "hand it to Claude") {
+	note := migrationNote(m, true)
+	if strings.Contains(note, "Run it yourself") || !strings.Contains(note, "too long to post here") || !strings.Contains(note, "hand it to the homelab admin") {
 		t.Fatalf("long SQL: %s", note)
 	}
 	m.Repo.Migrations.Apply, m.SQL = "", "CREATE x;"
-	if note := migrationNote(m); !strings.Contains(note, "*The SQL* (apply it to the database):\n```CREATE x;```") {
+	if note := migrationNote(m, true); !strings.Contains(note, "*The SQL* (no apply commands are configured for core, so apply it to the core database by hand):\n```CREATE x;```") {
 		t.Fatalf("no apply template: %s", note)
+	}
+}
+
+// A repo whose app applies its own migrations gets one line at delivery and nothing to run.
+func TestAutoMigrations(t *testing.T) {
+	e := shipFlow(t, true)
+	e.cfg.Apps[0].Repos[0].Migrations = &config.Migrations{Dir: "migrations", Auto: true}
+	os.WriteFile(filepath.Join(filepath.Dir(e.ghLog), "added"), []byte("migrations/0005_add_widgets.sql\n"), 0o644)
+	e.start()
+	e.c.NewRequest("C1", "U1", "100.1", "Add widgets")
+	e.waitPost("gate", inThread("100.1", "Requirements ready"))
+	e.c.Action(actApprove, "o/app1#7", "U1", "C1", "100.1")
+	ready := e.waitPost("pr", inThread("100.1", "PR ready")).Text
+	if !strings.Contains(ready, "• Migration applied automatically when the app restarts after the deploy: `migrations/0005_add_widgets.sql` (app1). Nothing to run.") {
+		t.Errorf("PR ready:\n%s", ready)
+	}
+	e.c.enqueue(job{kind: "poll"})
+	merged := e.waitPost("merged", inThread("100.1", ":rocket: Merged.")).Text
+	time.Sleep(200 * time.Millisecond)
+	if strings.Contains(merged, "migration") || e.count(inThread("100.1", "card_file_box")) != 0 {
+		t.Errorf("auto migration got a hand-off:\n%s", e.dump())
 	}
 }

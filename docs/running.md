@@ -28,11 +28,15 @@ its own config, rules and host details in its own private repo; this page is the
    (the same figure the ledger counts as `delivered_hours`: the up-front estimate, else the
    post-build one) and the API-equivalent $ per estimated hour. Merging deploys.
 
-**Migrations.** For a repo with a `migrations` block (see Repo settings), the factory looks at the
-files each merged PR *added* under `migrations.dir` and posts one message per migration in the
-thread, after the Merged message: the commands from `migrations.apply` with the file's Up section
-filled in, to run by hand, and a one-line request to hand to Claude instead. It never applies
-anything itself. SQL over 3,000 characters isn't posted; the hand-off line still is.
+**Migrations.** When the build adds migration files, the *PR ready* message counts them and each
+one is posted in the thread with the commands that apply it (from the repo's `migrations.apply`, with
+the file's Up section filled in) and a ready-to-paste prompt for the homelab admin (Claude on agent1).
+The PR body carries the same, and the factory posts them again once the PR merges. It never applies
+anything itself. A repo with a `migrations` block counts the `.sql` files directly in `migrations.dir`;
+a repo without one counts files that look like migrations (`migrations/` or `migrate/`) and gets the
+SQL and the hand-off, but no commands. With `migrations.auto: true` (the app applies its own
+migrations when it starts) there's one line saying so and nothing to run. SQL over 3,000 characters
+isn't posted; the hand-off still is.
 
 **Attachments.** Files on Phil's messages (a new request or a thread reply) are saved to
 `<work dir>/attachments/` and the role is told where they are; Claude Code's Read tool opens images,
@@ -120,7 +124,7 @@ Each app lists its repos under `repos:` in the suite config:
 | `upstream` | `owner/name` the PRs go to |
 | `fork` | `owner/name` the machine user pushes to |
 | `checks` | Shell commands that must pass, run from the repo root, when the repo changed |
-| `migrations` | Optional: `dir` (folder of migration files, e.g. `migrations`), `apply` (the commands Phil runs for one migration, with `{number}` = the file name's leading digits, `{file}` = its path, `{sql}` = its Up section; goose annotations are dropped), `target` (where it's applied, for the hand-off line). Posted in the thread once the PR merges; see How a request flows |
+| `migrations` | Optional: `dir` (folder of migration files, e.g. `migrations`), `apply` (the commands Phil runs for one migration, with `{number}` = the file name's leading digits, `{file}` = its path, `{sql}` = its Up section; goose annotations are dropped), `target` (where it's applied, for the hand-off prompt), `auto` (true: the app applies its own migrations at startup). Posted at delivery and again on merge; see How a request flows |
 | `base` | Optional, default `main`. The upstream branch the repo integrates on. Request worktrees and branches start at `upstream/<base>`, PRs target it (`gh pr create --base <base>`), a repo counts as changed (so its checks run and a PR opens) when it has uncommitted edits or commits in `upstream/<base>..HEAD`, and the business analyst's final check diffs against it. No whitespace and no leading `-`. Changing it doesn't move requests already in flight. |
 
 First start:

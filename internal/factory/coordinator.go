@@ -805,6 +805,7 @@ func (c *Coordinator) ship(ctx context.Context, r *Request, commitMsg string, ch
 	}
 	msg := fmt.Sprintf("%s\n\nPart of %s\n\nCo-Authored-By: Claude <noreply@anthropic.com>", commitMsg, r.IssueURL)
 	var lines []string
+	var migs []migration
 	for _, repo := range r.App.Repos {
 		dir := c.repoDir(r, repo)
 		if !changed(ctx, dir, repo.BaseBranch()) {
@@ -817,8 +818,9 @@ func (c *Coordinator) ship(ctx context.Context, r *Request, commitMsg string, ch
 			return err
 		}
 		url := c.prFor(r, repo)
+		repoMigs := c.branchMigrations(ctx, r, repo, url)
 		if url == "" {
-			body := c.prBody(r, repo, check)
+			body := c.prBody(r, repo, check, repoMigs)
 			var err error
 			url, err = gh.CreatePR(ctx, repo.Upstream, repo.BaseBranch(), strings.SplitN(repo.Fork, "/", 2)[0], r.Branch(), r.Title, body)
 			if err != nil {
@@ -827,8 +829,13 @@ func (c *Coordinator) ship(ctx context.Context, r *Request, commitMsg string, ch
 			r.PRs = append(r.PRs, url)
 			_ = c.log.AddPR(r.App.IssueRepo, r.Issue, url)
 		}
+		for i := range repoMigs {
+			repoMigs[i].PR = url
+		}
+		migs = append(migs, repoMigs...)
 		lines = append(lines, fmt.Sprintf("• <%s|%s PR>: review and merge", url, repo.Name))
 	}
+	sortMigrations(migs)
 	if len(lines) == 0 {
 		return c.blocked(ctx, r, RoleEngineer, "The build produced no changes.")
 	}
@@ -838,11 +845,38 @@ func (c *Coordinator) ship(ctx context.Context, r *Request, commitMsg string, ch
 	if !first {
 		head = "*PR updated* with your feedback."
 	}
-	text := fmt.Sprintf("%s\n%s\n• <%s|Issue>: requirements, spec link, history\n• Migrations, if any, are listed in the spec and are yours to apply after merging.\n\n"+
+	var manual, auto []migration
+	for _, m := range migs {
+		if m.Repo.Migrations != nil && m.Repo.Migrations.Auto {
+			auto = append(auto, m)
+		} else {
+			manual = append(manual, m)
+		}
+	}
+	migs = manual
+	migLine := ""
+	switch n := len(manual); {
+	case n == 1:
+		migLine = "• 1 migration to apply after merging: commands and an admin hand-off below.\n"
+	case n > 1:
+		migLine = fmt.Sprintf("• %d migrations to apply after merging, in order: commands and admin hand-offs below.\n", n)
+	}
+	if len(auto) > 0 {
+		var names []string
+		for _, m := range auto {
+			names = append(names, fmt.Sprintf("`%s` (%s)", m.File, m.Repo.Name))
+		}
+		migLine += fmt.Sprintf("• %s applied automatically when the app restarts after the deploy: %s. Nothing to run.\n",
+			map[bool]string{true: "Migrations", false: "Migration"}[len(auto) > 1], strings.Join(names, ", "))
+	}
+	text := fmt.Sprintf("%s\n%s\n• <%s|Issue>: requirements, spec link, history\n"+migLine+"\n"+
 		"Estimate by hand: %.1f h. So far: %d runs, %s output tokens, %.0f min, ~$%.2f API-equivalent.\n"+
 		"Reply here with changes, or merge. Merging deploys.",
 		head, strings.Join(lines, "\n"), r.IssueURL, check.EstimateHours, tot.Runs, humanInt(tot.OutputTokens), tot.Minutes, tot.CostUSD)
 	c.say(ctx, r, "", text)
+	for _, m := range migs {
+		c.say(ctx, r, "", migrationNote(m, false))
+	}
 	return nil
 }
 
@@ -856,16 +890,25 @@ func (c *Coordinator) prFor(r *Request, repo config.Repo) string {
 	return ""
 }
 
-func (c *Coordinator) prBody(r *Request, repo config.Repo, check baCheckOut) string {
+func (c *Coordinator) prBody(r *Request, repo config.Repo, check baCheckOut, migs []migration) string {
+	migs2 := "No migrations."
+	if len(migs) > 0 {
+		var b strings.Builder
+		b.WriteString("## Migrations to apply after merging\n\n")
+		for _, m := range migs {
+			b.WriteString(prMigration(m) + "\n\n")
+		}
+		migs2 = strings.TrimSpace(b.String())
+	}
 	return fmt.Sprintf("Built by the software factory for %s.\n\n"+
 		"- Requirements, spec and acceptance tests: `%s/` in %s\n"+
 		"- Business analyst's check: %s\n"+
 		"- Estimate by hand: %.1f h (%s)\n\n"+
 		"Checks run on the factory host: %s, plus the acceptance tests.\n\n"+
-		"Migrations, if any, are listed in the spec and are Phil's to apply.\n\n"+
+		"%s\n\n"+
 		"🤖 Generated with [Claude Code](https://claude.com/claude-code)",
 		r.IssueURL, r.ChangesDir(), r.App.Repos[0].Upstream, check.Notes, check.EstimateHours, check.Reasoning,
-		strings.Join(repo.Checks, "; "))
+		strings.Join(repo.Checks, "; "), migs2)
 }
 
 func (c *Coordinator) blocked(ctx context.Context, r *Request, role, why string) error {
@@ -930,7 +973,7 @@ func (c *Coordinator) poll(ctx context.Context) {
 			}
 			c.say(ctx, r, "", ":rocket: "+summary+deploy)
 			for _, m := range migs {
-				c.say(ctx, r, "", migrationNote(m))
+				c.say(ctx, r, "", migrationNote(m, true))
 			}
 		}
 	}
