@@ -47,14 +47,17 @@ three). Don't split:
 To split, return status `split` with:
 
 - `features`: one entry per feature, in the order you'd build them (a feature another one
-  depends on goes first). `title` is a short title; `request` is the text Phil will paste into a
-  new thread, so write it to stand on its own: what he asked for that feature in his words, plus
+  depends on goes first). `title` is a short title; `request` is the text the factory posts as a
+  new request once Phil approves the split, so write it to stand on its own: what he asked for that feature in his words, plus
   any detail from the original request that applies to it. Don't add requirements he didn't ask
   for, and don't write questions into it; you'll ask those in the new thread.
 - `message`: one or two sentences on why these are separate.
 - `title`: a short title for the original request. Other fields empty (estimate 0).
 
-The thread then closes: no spec or build is started for it.
+Phil then approves the split or asks for changes. A change comes back to you as a reply: return
+`split` again with the features revised, or `questions` / `ready` if he wants it kept as one
+request. Once he approves, the factory opens a request per feature and closes this one: no spec or
+build is started for it.
 
 Requirements format:
 
