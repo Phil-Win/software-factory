@@ -30,6 +30,9 @@ func (f *fakeSlack) Post(_ context.Context, m slackbot.Message) (string, error) 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.posts = append(f.posts, m)
+	if m.ThreadTS == "" && m.Channel != "" && m.Channel != "CLOG" {
+		return fmt.Sprintf("900.%d", len(f.posts)), nil // a new top-level message gets its own ts
+	}
 	return "1.0", nil
 }
 func (f *fakeSlack) React(context.Context, string, string, string)    {}

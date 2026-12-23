@@ -11,10 +11,17 @@ its own config, rules and host details in its own private repo; this page is the
 3. **Business analyst** (read-only) reads the code and either asks questions in the thread or posts
    the requirements with **Approve** / **Request changes** buttons. Phil's thread replies go back
    to it.
-   If the request bundles separate features, the analyst splits it instead: it posts one message
-   per feature, each ready to paste into a new thread (mention the app again), and closes the
-   issue as `factory:done` with ledger outcome `split` (`closed` when a person closes a request
-   without merging; see *Closing a request*). No spec or build runs for it.
+   If the request bundles separate features, the analyst proposes a split instead: it shows each
+   feature as it would be posted, then asks **Split into N requests?** with **Approve** / **Request
+   changes** buttons (stage `factory:approval`; the proposal is kept in the request's folder as
+   `split.json`). Phil approves with the button or a short reply ("approve", "yes", "go ahead"),
+   or replies with changes ("keep 2 and 3 together", "keep it as one request"), which go back to
+   the analyst. On approval the factory posts each feature as a new message in the channel and
+   opens a request for each (own thread and issue, read in order), then closes the original with
+   links to them, a ✅ on its message, `factory:done` and ledger outcome `split` (`closed` when a
+   person closes a request without merging; see *Closing a request*). If it stops partway, what
+   was opened stays open and approving again opens the rest. No spec or build runs for the
+   original.
 4. On **Approve** (stage `factory:build`): the **engineer** writes `spec.md`, the **E2E tester**
    writes acceptance tests (failing), then the engineer builds until they pass.
 5. The coordinator runs every changed repo's checks plus the acceptance tests, then the business

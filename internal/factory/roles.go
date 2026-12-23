@@ -47,9 +47,9 @@ const (
 "rework_of":{"type":"string","description":"For rework: the issue(s) or PR(s) being redone, as owner/repo#123. Otherwise empty."},
 "estimate_hours":{"type":"number","description":"When ready: hours a competent engineer who knows this codebase would need to deliver these requirements by hand. 0 for questions."},
 "estimate_reasoning":{"type":"string","description":"When ready: the pieces and roughly how long each takes. Empty for questions."},
-"features":{"type":"array","description":"For split: two or more separate requests, each to be started in its own thread. Empty otherwise.","items":{"type":"object","properties":{
+"features":{"type":"array","description":"For split: two or more separate requests, each opened in its own thread once Phil approves. Empty otherwise.","items":{"type":"object","properties":{
   "title":{"type":"string","description":"A short title for this feature (under 70 characters)."},
-  "request":{"type":"string","description":"The request text Phil will paste into a new thread, written so it stands on its own: what he asked for this feature, in his terms, with any detail from the original request that applies to it."}},
+  "request":{"type":"string","description":"The request text the factory posts as a new request once Phil approves the split, written so it stands on its own: what he asked for this feature, in his terms, with any detail from the original request that applies to it."}},
   "required":["title","request"]}}},
 "required":["status","message","title","requirements_markdown","kind","rework_of","estimate_hours","estimate_reasoning","features"]}`
 

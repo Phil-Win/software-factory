@@ -38,6 +38,8 @@ type Runner func(ctx context.Context, o claude.Opts) (*claude.Result, error)
 const (
 	actApprove = "approve_requirements"
 	actChanges = "request_changes"
+	// actApproveSplit approves a split proposal: the factory opens a thread per feature.
+	actApproveSplit = "approve_split"
 )
 
 type job struct {
@@ -266,28 +268,39 @@ func (c *Coordinator) NewRequestFiles(channel, user, ts, text string, files []sl
 	go func() {
 		ctx := c.ctx
 		c.slack.React(ctx, channel, ts, "eyes")
-		r := &Request{App: app, Channel: channel, ThreadTS: ts, Title: Title(text), Slug: Slugify(Title(text)), Date: today(), Stage: "requirements", Text: text}
-		link := c.slack.Permalink(ctx, channel, ts)
-		body := fmt.Sprintf("%s\n\n---\nRequested by Phil in Slack: %s\n\n%s", text, link, Marker(channel, ts, r.Slug, r.Date))
-		n, url, err := gh.CreateIssue(ctx, app.IssueRepo, r.Title, body, gh.LabelFactory, gh.StageLabel("requirements"))
-		if err != nil {
-			c.slack.Errorf(ctx, c.cfg.LogChannel.ID, "creating the issue for a request in #%s failed: %v", app.Channel.Name, err)
-			c.say(ctx, r, "", ":warning: I couldn't open an issue for this request: "+firstLine(err.Error()))
-			return
-		}
-		r.Issue, r.IssueURL = n, url
-		if err := c.log.AddRequest(app.Key, app.IssueRepo, n, url, r.Title, time.Now()); err != nil {
-			log.Printf("runlog: %v", err)
-		}
-		c.event(r, runlog.ActorOwner, "request")
-		c.add(r)
-		opened := fmt.Sprintf("Opened <%s|%s#%d>. The business analyst is reading it.", url, app.IssueRepo, n)
-		if note := c.pauseNote("business analyst"); note != "" {
-			opened = fmt.Sprintf("Opened <%s|%s#%d>.%s", url, app.IssueRepo, n, note)
-		}
-		c.say(ctx, r, "", opened)
-		c.enqueue(job{kind: "ba", req: r, text: text + c.saveAttachments(ctx, r, ts, files)})
+		_, _ = c.openRequest(ctx, app, channel, ts, text, files, "")
 	}()
+}
+
+// openRequest opens a request for a message that's already in Slack (channel, ts): the issue, the
+// run log row, the "Opened" post in its thread, and the business analyst's first job. from, when
+// set, is a line naming where the request came from (a split), added to the issue body.
+func (c *Coordinator) openRequest(ctx context.Context, app *config.App, channel, ts, text string, files []slackbot.File, from string) (*Request, error) {
+	r := &Request{App: app, Channel: channel, ThreadTS: ts, Title: Title(text), Slug: Slugify(Title(text)), Date: today(), Stage: "requirements", Text: text}
+	link := c.slack.Permalink(ctx, channel, ts)
+	body := fmt.Sprintf("%s\n\n---\nRequested by Phil in Slack: %s\n\n%s", text, link, Marker(channel, ts, r.Slug, r.Date))
+	if from != "" {
+		body = fmt.Sprintf("%s\n\n---\n%s\nRequested by Phil in Slack: %s\n\n%s", text, from, link, Marker(channel, ts, r.Slug, r.Date))
+	}
+	n, url, err := gh.CreateIssue(ctx, app.IssueRepo, r.Title, body, gh.LabelFactory, gh.StageLabel("requirements"))
+	if err != nil {
+		c.slack.Errorf(ctx, c.cfg.LogChannel.ID, "creating the issue for a request in #%s failed: %v", app.Channel.Name, err)
+		c.say(ctx, r, "", ":warning: I couldn't open an issue for this request: "+firstLine(err.Error()))
+		return nil, err
+	}
+	r.Issue, r.IssueURL = n, url
+	if err := c.log.AddRequest(app.Key, app.IssueRepo, n, url, r.Title, time.Now()); err != nil {
+		log.Printf("runlog: %v", err)
+	}
+	c.event(r, runlog.ActorOwner, "request")
+	c.add(r)
+	opened := fmt.Sprintf("Opened <%s|%s#%d>. The business analyst is reading it.", url, app.IssueRepo, n)
+	if note := c.pauseNote("business analyst"); note != "" {
+		opened = fmt.Sprintf("Opened <%s|%s#%d>.%s", url, app.IssueRepo, n, note)
+	}
+	c.say(ctx, r, "", opened)
+	c.enqueue(job{kind: "ba", req: r, text: text + c.saveAttachments(ctx, r, ts, files)})
+	return r, nil
 }
 
 // ReplyFiles is Reply with the files attached to the message (slackbot.FilesHandler). The files are
@@ -347,6 +360,11 @@ func (c *Coordinator) Reply(channel, threadTS, user, ts, text string) {
 	}
 	switch c.stage(r) {
 	case "requirements", "approval":
+		if c.stage(r) == "approval" && c.hasSplit(r) && isApproveText(text) {
+			c.slack.React(ctx, channel, ts, "eyes")
+			go c.approveSplit(ctx, r)
+			return
+		}
 		c.event(r, runlog.ActorOwner, "answer")
 		c.slack.React(ctx, channel, ts, "eyes")
 		c.enqueue(job{kind: "ba", req: r, text: text})
@@ -416,7 +434,13 @@ func (c *Coordinator) Action(actionID, value, user, channel, threadTS string) {
 	}
 	ctx := c.ctx
 	switch actionID {
+	case actApproveSplit:
+		go c.approveSplit(ctx, r)
 	case actApprove:
+		if c.hasSplit(r) {
+			go c.approveSplit(ctx, r) // an older gate's button on a split proposal
+			return
+		}
 		if err := os.WriteFile(filepath.Join(c.WorkDir(r), "approved"), []byte(time.Now().Format(time.RFC3339)+"\n"), 0o644); err != nil {
 			c.slack.Errorf(ctx, c.cfg.LogChannel.ID, "%s: recording approval: %v", r.Key(), err)
 			return
@@ -602,9 +626,10 @@ func (c *Coordinator) stepBA(ctx context.Context, r *Request, text string) error
 	}
 	if out.Status == "split" {
 		if fs := splitFeatures(out.Features); len(fs) >= 2 {
-			return c.split(ctx, r, out.Message, fs)
+			return c.proposeSplit(ctx, r, out.Message, out.Title, fs)
 		}
 	}
+	c.dropSplit(r) // kept as one request (or asking again): an earlier proposal no longer stands
 	if out.Status != "ready" || strings.TrimSpace(out.Requirements) == "" {
 		c.say(ctx, r, RoleBA, out.Message)
 		return nil
@@ -642,34 +667,6 @@ func splitFeatures(in []splitFeature) []splitFeature {
 		}
 	}
 	return out
-}
-
-// split ends a request that bundles separate features: it posts one message per feature, each
-// ready to paste into a new thread, and closes this one without a spec or build.
-func (c *Coordinator) split(ctx context.Context, r *Request, why string, fs []splitFeature) error {
-	intro := fmt.Sprintf("This asks for %d separate features. Each one goes through the factory on its own, so I'm closing this "+
-		"thread instead of writing requirements for all of them together.", len(fs))
-	if w := strings.TrimSpace(why); w != "" {
-		intro = w + "\n\n" + intro
-	}
-	c.say(ctx, r, RoleBA, intro+fmt.Sprintf("\n\nTo start one, copy its message below into a new message in <#%s> and mention me. "+
-		"Start them one at a time if you like: each runs on its own.", r.Channel))
-	var list strings.Builder
-	for i, f := range fs {
-		text := f.Request
-		if f.Title != "" && !strings.HasPrefix(text, f.Title) {
-			text = f.Title + "\n\n" + text
-		}
-		c.say(ctx, r, RoleBA, text)
-		fmt.Fprintf(&list, "%d. %s\n", i+1, firstLine(text))
-	}
-	c.event(r, runlog.ActorFactory, "split")
-	if err := c.log.Outcome(r.App.IssueRepo, r.Issue, runlog.OutcomeSplit); err != nil {
-		log.Printf("runlog: %v", err)
-	}
-	c.setStage(ctx, r, "done")
-	c.say(ctx, r, "", ":scissors: Closed: split into separate requests.")
-	return gh.Close(ctx, r.App.IssueRepo, r.Issue, "Split by the business analyst into separate requests, each started in its own thread:\n\n"+list.String())
 }
 
 func (c *Coordinator) stepBuild(ctx context.Context, r *Request) error {

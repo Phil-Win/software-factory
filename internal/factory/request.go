@@ -29,6 +29,7 @@ type Request struct {
 	limitNotified bool     // the thread was told about the current usage-limit pause
 	pending       int      // jobs queued, held or running for this request (guarded by Coordinator.mu)
 	running       bool     // one of them is running now
+	splitting     bool     // an approved split is opening its threads (guarded by Coordinator.mu)
 }
 
 type TestCommand struct {
