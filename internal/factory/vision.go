@@ -27,6 +27,9 @@ type visionEntry struct {
 
 // vision is the vision section for r's system prompt, or "" when the hq repo has none.
 func (c *Coordinator) vision(r *Request) string {
+	if c.ctx == nil || c.now == nil || r.App == nil || r.App.IssueRepo == "" {
+		return "" // a coordinator built without New (tests), or a request with no issue repo
+	}
 	repo := r.App.IssueRepo
 	c.mu.Lock()
 	if c.visions == nil {
