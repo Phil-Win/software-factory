@@ -70,6 +70,7 @@ func (c *Coordinator) pause(ctx context.Context, j job, le *LimitError) {
 	again := r.limitNotified
 	r.limitNotified = true
 	c.mu.Unlock()
+	c.persist()
 	c.event(r, runlog.ActorFactory, "usage-limit")
 	when := c.resumesAt(le.Resume)
 	if again {
@@ -88,6 +89,7 @@ func (c *Coordinator) drain(ctx context.Context) {
 	c.pausedUntil = time.Time{}
 	n := len(c.held)
 	c.mu.Unlock()
+	c.persist()
 	c.logPost(ctx, fmt.Sprintf("Resumed after the Claude usage limit. %s waiting.", plural(n, "job")))
 	for {
 		c.mu.Lock()

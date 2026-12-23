@@ -53,6 +53,13 @@ func (c *Coordinator) markClosed(r *Request) (running, ok bool) {
 		kept = append(kept, j)
 	}
 	c.held = kept
+	out := c.outstanding[:0]
+	for _, j := range c.outstanding {
+		if j.req != r || j.id == c.current {
+			out = append(out, j)
+		}
+	}
+	c.outstanding = out
 	return r.running, true
 }
 
@@ -60,6 +67,7 @@ func (c *Coordinator) markClosed(r *Request) (running, ok bool) {
 // owner's close event, the issue (closed with a comment unless it's closed already) and one post
 // in the thread. PRs are only read, never changed.
 func (c *Coordinator) finishClose(ctx context.Context, r *Request, how closeHow, running bool) {
+	c.persist() // its held jobs and notes are gone (markClosed)
 	c.event(r, runlog.ActorOwner, "close")
 	c.event(r, runlog.ActorFactory, "stage:done")
 	if err := gh.SetStage(ctx, r.App.IssueRepo, r.Issue, "done"); err != nil {

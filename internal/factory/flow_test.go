@@ -260,15 +260,16 @@ func TestRequestToMerge(t *testing.T) {
 // and lists the given open issues to recover, a fake runner that records every call, fake Slack
 // and a fake clock for the pause timer.
 type flowEnv struct {
-	t     *testing.T
-	root  string
-	ghLog string
-	cfg   *config.Config
-	rl    *runlog.Log
-	fs    *fakeSlack
-	clk   *fakeClock
-	c     *Coordinator
-	ctx   context.Context
+	t      *testing.T
+	root   string
+	ghLog  string
+	cfg    *config.Config
+	rl     *runlog.Log
+	fs     *fakeSlack
+	clk    *fakeClock
+	c      *Coordinator
+	ctx    context.Context
+	cancel context.CancelFunc
 
 	mu    sync.Mutex
 	calls []runCall
@@ -347,7 +348,7 @@ esac
 	e.rl = rl
 	t.Cleanup(func() { rl.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
-	e.ctx = ctx
+	e.ctx, e.cancel = ctx, cancel
 	t.Cleanup(cancel)
 	rec := func(_ context.Context, o claude.Opts) (*claude.Result, error) {
 		e.mu.Lock()
