@@ -57,8 +57,13 @@ const (
 "status":{"type":"string","enum":["pass","fail"]},
 "notes":{"type":"string","description":"For fail: each unmet requirement and what's missing. For pass: one or two sentences."},
 "estimate_hours":{"type":"number","description":"Engineering hours this change would have taken a competent engineer by hand, including requirements, spec, tests and review."},
-"estimate_reasoning":{"type":"string"}},
-"required":["status","notes","estimate_hours","estimate_reasoning"]}`
+"estimate_reasoning":{"type":"string"},
+"check_steps":{"type":"array","description":"For pass: 1 to 6 steps Phil follows on the live app after the merge to see that it does what he asked. Empty for fail.","items":{"type":"object","properties":{
+  "do":{"type":"string","description":"One plain action: where to go and what to click or type."},
+  "expect":{"type":"string","description":"What he should see if it works."},
+  "link":{"type":"string","description":"Full address of the page, under one of the live addresses given in the prompt. Empty if there is none."}},
+  "required":["do","expect","link"]}}},
+"required":["status","notes","estimate_hours","estimate_reasoning","check_steps"]}`
 
 	schemaEngineer = `{"type":"object","properties":{
 "status":{"type":"string","enum":["ready","blocked"]},
@@ -94,10 +99,11 @@ type splitFeature struct {
 }
 
 type baCheckOut struct {
-	Status        string  `json:"status"`
-	Notes         string  `json:"notes"`
-	EstimateHours float64 `json:"estimate_hours"`
-	Reasoning     string  `json:"estimate_reasoning"`
+	Status        string      `json:"status"`
+	Notes         string      `json:"notes"`
+	EstimateHours float64     `json:"estimate_hours"`
+	Reasoning     string      `json:"estimate_reasoning"`
+	Steps         []checkStep `json:"check_steps"`
 }
 
 type engOut struct {

@@ -295,7 +295,8 @@ func Build(db *sql.DB, suite, engine string, now time.Time, o Options) (*Ledger,
 		if evs, ok := events[k]; ok {
 			n := 0
 			for _, e := range evs {
-				if e.actor == "owner" {
+				// Checking it after the merge isn't a touch: touches measure how hands-off delivery was.
+				if e.actor == "owner" && !strings.HasPrefix(e.kind, "check_") {
 					n++
 					if e.kind == "retry" {
 						r.Retries++

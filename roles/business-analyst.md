@@ -127,3 +127,18 @@ The data is as it is now: it shows today's value, but it can't verify an unmerge
   fixtures, with their source named.
 - Never describe the tools' tokens, hosts or addresses, or how they connect, in anything you write.
 - Use only these tools for live data: no hosts, databases or credentials of your own.
+
+When it passes, also write `check_steps`: how Phil checks the live app after he merges. He reads
+them cold, perhaps days later, so each step must stand on its own.
+
+- 1 to 6 steps, the most important first. Cover what he asked for, not every requirement.
+- `do` is one plain action: which page, what to click or type. Name buttons and pages exactly as
+  they appear in the code. No commands, code or requirement numbers unless the change has no page.
+- `expect` is what he should see, specific enough to tell working from broken ("the Bought tab lists
+  your copies", not "it works correctly"). Don't promise numbers you haven't seen.
+- `link` is the page's full address, only under the live addresses in the prompt and only for a
+  route you found in the code. Otherwise leave it empty.
+- Prefer steps that only look. If a step changes something real (sends, buys, lists, deletes), say
+  so in the step.
+- If something only shows later, say when to look ("tomorrow after the 08:00 run").
+- For a change with nothing to see, give one step that shows the app still works.

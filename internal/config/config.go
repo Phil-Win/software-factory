@@ -151,6 +151,11 @@ type Repo struct {
 	Checks   []string `yaml:"checks"`   // shell commands that must pass, run in the repo
 	Base     string   `yaml:"base"`     // branch on upstream that work starts from and PRs target; default main
 
+	// LiveURL is where the deployed app is opened, e.g. "https://shop.example.com". The business
+	// analyst links the steps for checking a merged change to pages under it. It's posted in Slack
+	// and given to the role, so it must hold no secret.
+	LiveURL string `yaml:"live_url"`
+
 	// Migrations, when set: once a request's PRs merge, each migration file the PR added is posted
 	// in the thread with the commands that apply it, and a line to hand it to Claude instead.
 	Migrations *Migrations `yaml:"migrations"`

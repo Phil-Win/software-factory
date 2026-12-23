@@ -82,6 +82,29 @@ thread, its issue and its PRs. Only owners get an answer, and a `status` mention
 request (a longer message that starts with "status" still does). With `daily_report: "HH:MM"` (in
 `timezone`, default UTC) the same report goes to the log channel every day.
 
+**Checking what shipped.** With its final check the business analyst writes 1 to 6 steps: what to do
+on the live app and what should happen. When the request's PRs have merged, the steps are posted in
+its thread with two buttons (typing works too):
+
+- **Works** (or `works`): a check mark goes on the request's message and a comment on its issue.
+- **Something's wrong** (or `wrong: <what>`): the factory asks what, and the next reply, with any
+  screenshots, opens a new request for the fix, linked both ways.
+
+The factory doesn't know when a deploy finishes; the message says to check once it's live. A repo's
+`live_url` in the config lets the steps link straight to pages. A link that isn't under one is
+dropped, so without it the steps only name the page. A request whose final check ran before this
+existed gets the buttons and a link to its requirements, but no steps.
+
+Ask at the top level, in an app channel or the log channel:
+
+- `what shipped today?` (or yesterday, this week, in the last 3 days): everything that merged. Each
+  unchecked request comes with its steps and buttons.
+- `what needs checking?`: every merged request nobody has checked yet.
+
+The words can vary, but every word has to be one such a question uses; anything else is a request, as
+before. The status report counts what's unchecked. The issue still closes when the PRs merge, and
+checking doesn't count as an owner touch in the ledger.
+
 While a step runs, Phil's replies are saved as notes for the next step. When blocked, reply with
 guidance, then `retry`.
 
@@ -256,7 +279,8 @@ Starts, stops and errors also go to `#factory-log`.
 | --- | --- |
 | `runs` | Role run: tokens (input, output, cache), API-equivalent cost, duration, turns, permission denials, errors. `cost_usd` is the run's own cost: claude reports a resumed session's total so far, and the log keeps the increase (logs from before this were rewritten once on open, `PRAGMA user_version` 1). `models` lists every model the session has used so far |
 | `requests` | Request: title, kind (feature / fix / rework / chore, set by the business analyst), the up-front estimate (locked at approval), when it was opened, approved, first PR'd and merged |
-| `events` | Time someone acted on a request (actor `owner`: request, answer, approve, changes, note, review, retry) and what the factory did (actor `factory`: each `stage:<stage>` change, `usage-limit` when a run of the request hit the Claude usage limit, `resume` when its job ran again). Kind and time only, never message text. Factory events never count as owner touches or retries |
+| `events` | Time someone acted on a request (actor `owner`: request, answer, approve, changes, note, review, retry, check_works, check_wrong) and what the factory did (actor `factory`: each `stage:<stage>` change, `usage-limit` when a run of the request hit the Claude usage limit, `resume` when its job ran again). Kind and time only, never message text. Factory events never count as owner touches or retries |
+| `checklists` | Request: the steps for checking it live, its thread, and where that stands (`pending`, `works`, `wrong`, `fixing` with the fix's issue). Unlike the rest, these rows are updated |
 | `estimates` | Request: the business analyst's post-build estimate, made with the diff in view |
 | `checks` | Check round |
 | `prs`, `sessions` | Bookkeeping |

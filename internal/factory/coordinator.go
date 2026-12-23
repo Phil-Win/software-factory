@@ -40,6 +40,9 @@ const (
 	actChanges = "request_changes"
 	// actApproveSplit approves a split proposal: the factory opens a thread per feature.
 	actApproveSplit = "approve_split"
+	// The buttons under a merged request's checklist (checklist.go).
+	actWorks = "check_works"
+	actWrong = "check_wrong"
 )
 
 type job struct {
@@ -300,6 +303,16 @@ func (c *Coordinator) NewRequestFiles(channel, user, ts, text string, files []sl
 		go c.postStatus(channel, ts, days)
 		return
 	}
+	if c.cfg.IsOwner(user) && len(files) == 0 && (app != nil || channel == c.cfg.LogChannel.ID) {
+		if p, ok := c.shippedQuestion(text); ok {
+			go c.postShipped(channel, ts, p)
+			return
+		}
+		if isToCheckQuestion(text) {
+			go c.postToCheck(channel, ts)
+			return
+		}
+	}
 	empty := text == "" && len(files) == 0
 	if app == nil || !c.cfg.IsOwner(user) || empty {
 		log.Printf("ignoring mention in %s from %s: app configured=%t owner=%t empty=%t", channel, user, app != nil, c.cfg.IsOwner(user), empty)
@@ -351,6 +364,9 @@ func (c *Coordinator) openRequest(ctx context.Context, app *config.App, channel,
 // saved to the request's folder first (off the Slack loop), then the reply goes on with a note
 // saying where they are.
 func (c *Coordinator) ReplyFiles(channel, threadTS, user, ts, text string, files []slackbot.File) {
+	if c.checkReply(channel, threadTS, user, ts, text, files) {
+		return
+	}
 	if len(files) == 0 {
 		c.Reply(channel, threadTS, user, ts, text)
 		return
@@ -366,6 +382,9 @@ func (c *Coordinator) ReplyFiles(channel, threadTS, user, ts, text string, files
 }
 
 func (c *Coordinator) Reply(channel, threadTS, user, ts, text string) {
+	if c.checkReply(channel, threadTS, user, ts, text, nil) {
+		return
+	}
 	r := c.lookup(channel, threadTS)
 	if r == nil || !c.cfg.IsOwner(user) || text == "" {
 		log.Printf("ignoring reply in %s thread %s from %s: known thread=%t owner=%t", channel, threadTS, user, r != nil, c.cfg.IsOwner(user))
@@ -473,6 +492,10 @@ func (c *Coordinator) retryJob(r *Request) job {
 
 func (c *Coordinator) Action(actionID, value, user, channel, threadTS string) {
 	if !c.cfg.IsOwner(user) {
+		return
+	}
+	if actionID == actWorks || actionID == actWrong {
+		go c.checkAction(c.ctx, actionID, value, channel, threadTS)
 		return
 	}
 	r := c.lookup(channel, threadTS)
@@ -1004,6 +1027,7 @@ func (c *Coordinator) verifyAndShip(ctx context.Context, r *Request, commitMsg s
 		}
 	}
 	_ = c.log.Estimate(r.App.IssueRepo, r.Issue, check.EstimateHours, check.Reasoning)
+	c.saveSteps(r, check.Steps)
 	return c.ship(ctx, r, commitMsg, check)
 }
 
@@ -1018,8 +1042,9 @@ func finalCheckPrompt(r *Request) string {
 	return fmt.Sprintf("The change is built and its checks pass. Compare it with the requirements you wrote. The coordinator "+
 		"wrote each repo's change against its own base, new files included, into your working directory: %s. Read those "+
 		"files (the .stat first, then the .diff, in parts if it's long); don't run git for this. Also read %s/%s/spec.md and "+
-		"tests.md. Does it meet every requirement? Also estimate the engineering hours this change would have taken by hand.",
-		strings.Join(diffs, "; "), r.App.Repos[0].Name, r.ChangesDir())
+		"tests.md. Does it meet every requirement? Also estimate the engineering hours this change would have taken by hand.\n\n"+
+		"If it passes, also write check_steps: how Phil checks it on the live app after the merge. %s",
+		strings.Join(diffs, "; "), r.App.Repos[0].Name, r.ChangesDir(), liveAddresses(r.App))
 }
 
 // checks runs every repo's configured checks plus the acceptance tests.
@@ -1266,6 +1291,7 @@ func (c *Coordinator) closeMerged(ctx context.Context, r *Request, last time.Tim
 	for _, m := range migs {
 		c.say(ctx, r, "", migrationNote(m, true))
 	}
+	c.askCheck(ctx, r, len(migs) > 0)
 }
 
 // mergedGuard runs before a revise. A merged PR's branch is gone from the fork, so a revise can't
