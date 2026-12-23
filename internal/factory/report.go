@@ -108,7 +108,7 @@ func (c *Coordinator) statusReport(ctx context.Context, days int) string {
 		log.Printf("status report: %v", err)
 	}
 	for _, m := range merged {
-		it := reportItem{app: c.appName(m.App), title: m.Title, issue: m.URL, prs: c.log.PRs(m.IssueRepo, m.Issue), at: m.MergedAt, what: "merged"}
+		it := reportItem{app: c.appName(m.App), title: m.Title, issue: m.URL, prs: c.log.PRs(m.IssueRepo, m.Issue), at: m.MergedAt, what: checkNote(m.Check)}
 		it.thread = c.threadLink(ctx, m.IssueRepo, m.Issue)
 		shipped = append(shipped, it)
 	}
@@ -142,8 +142,11 @@ func (c *Coordinator) statusReport(ctx context.Context, days int) string {
 		span = fmt.Sprintf("%d days", days)
 	}
 	section("Shipped in the last "+span, "Nothing merged.", shipped, func(it reportItem) string {
-		return reportLine(it, "merged "+it.at.In(loc).Format("Jan 2 15:04"))
+		return reportLine(it, "merged "+it.at.In(loc).Format("Jan 2 15:04")+it.what)
 	})
+	if hint := c.toCheckHint(); hint != "" {
+		b.WriteString("\n" + strings.TrimSpace(hint) + "\n")
+	}
 	b.WriteString("\n_Mention me with `status` for this any time, or `status 7d` for a week of shipped work._")
 	return b.String()
 }

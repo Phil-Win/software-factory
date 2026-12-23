@@ -185,6 +185,19 @@ func GateBlocks(text, approveID, changesID, value string) []slack.Block {
 	}
 }
 
+// CheckBlocks builds a checklist message: each part in its own section, then a Works and a
+// Something's wrong button.
+func CheckBlocks(parts []string, worksID, wrongID, value string) []slack.Block {
+	var out []slack.Block
+	for _, p := range parts {
+		out = append(out, slack.NewSectionBlock(slack.NewTextBlockObject(slack.MarkdownType, trimTo(p, 2900), false, false), nil, nil))
+	}
+	return append(out, slack.NewActionBlock("check",
+		slack.NewButtonBlockElement(worksID, value, slack.NewTextBlockObject(slack.PlainTextType, "Works", false, false)).WithStyle(slack.StylePrimary),
+		slack.NewButtonBlockElement(wrongID, value, slack.NewTextBlockObject(slack.PlainTextType, "Something's wrong", false, false)),
+	))
+}
+
 func (b *Bot) once(key string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()

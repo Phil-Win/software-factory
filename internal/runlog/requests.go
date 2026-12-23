@@ -38,7 +38,7 @@ CREATE INDEX IF NOT EXISTS events_issue ON events(issue_repo, issue);
 
 // Actors for Event.
 const (
-	ActorOwner   = "owner"   // a person: request, answer, approve, changes, note, review, retry, close
+	ActorOwner   = "owner"   // a person: request, answer, approve, changes, note, review, retry, close, check_works, check_wrong
 	ActorFactory = "factory" // the coordinator: stage:<stage>, usage-limit (a run hit the Claude usage limit), resume
 )
 
@@ -52,6 +52,13 @@ func (l *Log) AddRequest(app, issueRepo string, issue int, url, title string, cr
 func (l *Log) SetRequestTitle(issueRepo string, issue int, title string) error {
 	_, err := l.db.Exec(`UPDATE requests SET title=? WHERE issue_repo=? AND issue=?`, title, issueRepo, issue)
 	return err
+}
+
+// RequestTitle returns a request's title, or "".
+func (l *Log) RequestTitle(issueRepo string, issue int) string {
+	var t sql.NullString
+	_ = l.db.QueryRow(`SELECT title FROM requests WHERE issue_repo=? AND issue=?`, issueRepo, issue).Scan(&t)
+	return t.String
 }
 
 // Plan records the business analyst's classification and up-front estimate. It is locked once the
@@ -128,7 +135,7 @@ func (l *Log) Untracked() ([]Untracked, error) {
 	return out, rows.Err()
 }
 
-// MergedRequest is a request that merged, for the status report.
+// MergedRequest is a request that merged, for the status report and the "what shipped" answer.
 type MergedRequest struct {
 	IssueRepo string
 	Issue     int
@@ -136,12 +143,20 @@ type MergedRequest struct {
 	Title     string
 	URL       string
 	MergedAt  time.Time
+	Check     string // its checklist's state; CheckNone for one merged before checklists existed
+	Steps     string // its checklist's steps (JSON)
 }
 
 // MergedSince lists the requests merged at or after since, newest first.
 func (l *Log) MergedSince(since time.Time) ([]MergedRequest, error) {
-	rows, err := l.db.Query(`SELECT issue_repo, issue, app, COALESCE(title,''), COALESCE(url,''), merged_at FROM requests
-		WHERE outcome='merged' AND merged_at >= ? ORDER BY merged_at DESC`, ts(since))
+	return l.merged(`q.merged_at >= ?`, ts(since))
+}
+
+func (l *Log) merged(where string, args ...any) ([]MergedRequest, error) {
+	rows, err := l.db.Query(`SELECT q.issue_repo, q.issue, q.app, COALESCE(q.title,''), COALESCE(q.url,''), q.merged_at,
+		COALESCE(k.state,''), COALESCE(k.steps,'') FROM requests q
+		LEFT JOIN checklists k ON k.issue_repo=q.issue_repo AND k.issue=q.issue
+		WHERE q.outcome='merged' AND `+where+` ORDER BY q.merged_at DESC`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +165,7 @@ func (l *Log) MergedSince(since time.Time) ([]MergedRequest, error) {
 	for rows.Next() {
 		var m MergedRequest
 		var at string
-		if err := rows.Scan(&m.IssueRepo, &m.Issue, &m.App, &m.Title, &m.URL, &at); err != nil {
+		if err := rows.Scan(&m.IssueRepo, &m.Issue, &m.App, &m.Title, &m.URL, &at, &m.Check, &m.Steps); err != nil {
 			return nil, err
 		}
 		m.MergedAt, _ = time.Parse(time.RFC3339, at)

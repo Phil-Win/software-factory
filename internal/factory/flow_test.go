@@ -22,8 +22,9 @@ import (
 )
 
 type fakeSlack struct {
-	mu    sync.Mutex
-	posts []slackbot.Message
+	mu     sync.Mutex
+	posts  []slackbot.Message
+	reacts []string // channel/ts emoji
 }
 
 func (f *fakeSlack) Post(_ context.Context, m slackbot.Message) (string, error) {
@@ -35,7 +36,11 @@ func (f *fakeSlack) Post(_ context.Context, m slackbot.Message) (string, error) 
 	}
 	return "1.0", nil
 }
-func (f *fakeSlack) React(context.Context, string, string, string)    {}
+func (f *fakeSlack) React(_ context.Context, channel, ts, emoji string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reacts = append(f.reacts, channel+"/"+ts+" "+emoji)
+}
 func (f *fakeSlack) Permalink(context.Context, string, string) string { return "https://slack/x" }
 func (f *fakeSlack) Errorf(_ context.Context, _, format string, a ...any) {
 	f.Post(nil, slackbot.Message{Text: "ERR " + format})
