@@ -34,9 +34,9 @@ Every role also reads the suite's vision: the Markdown files in `vision/` of the
 6. The coordinator commits, pushes to the machine user's forks and opens the PR(s) (stage
    `factory:pr`), and posts the links with usage so far. Thread replies now are PR feedback: the
    engineer revises and the PR updates. Before revising, the factory checks the PRs: if every one
-   has merged it closes the request (step 7) instead, and if only some have, it doesn't revise (a
-   merged PR's branch is gone from the fork) and says which merged; changes to those go in a new
-   request.
+   has merged it closes the request (step 7) instead. If only some have, it leaves those repos as
+   they are, on the latest base, and revises, checks and pushes only the PRs still open; changes to a
+   merged one go in a new request. A PR that merges during a revise isn't pushed to.
 7. When every PR is merged (checked every `poll_minutes`, blocked requests with PRs included): stage `factory:done`, the issue closes
    with the totals. The Merged message gives the business analyst's estimate of the hours by hand
    (the same figure the ledger counts as `delivered_hours`: the up-front estimate, else the

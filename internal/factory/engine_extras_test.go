@@ -335,35 +335,6 @@ func TestReviseAfterMergeCloses(t *testing.T) {
 	}
 }
 
-// With only some PRs merged, a review reply is refused and the request waits on the rest.
-func TestReviseWithSomeMergedRefuses(t *testing.T) {
-	e := shipFlow(t, false)
-	e.start()
-	e.c.NewRequest("C1", "U1", "100.1", "Add widgets")
-	e.waitPost("gate", inThread("100.1", "Requirements ready"))
-	e.c.Action(actApprove, "o/app1#7", "U1", "C1", "100.1")
-	e.waitPost("pr", inThread("100.1", "PR ready"))
-	r := e.c.lookup("C1", "100.1")
-	e.c.mu.Lock()
-	r.PRs = []string{"https://github.com/o/app1/pull/3", "https://github.com/o/app2/pull/4"}
-	e.c.mu.Unlock()
-	bin := filepath.Dir(e.ghLog)
-	os.WriteFile(filepath.Join(bin, "state-3"), []byte("MERGED\n"), 0o644)
-	os.WriteFile(filepath.Join(bin, "state-4"), []byte("OPEN\n"), 0o644)
-	n := len(e.snapshotCalls())
-	e.c.Reply("C1", "100.1", "U1", "100.9", "One more tweak")
-	msg := e.waitPost("refused", inThread("100.1", "I didn't revise")).Text
-	if !strings.Contains(msg, "https://github.com/o/app1/pull/3 already merged") || !strings.Contains(msg, "(https://github.com/o/app2/pull/4)") {
-		t.Errorf("refusal doesn't name the merged and open PRs: %s", msg)
-	}
-	if calls := e.snapshotCalls(); len(calls) != n {
-		t.Errorf("a role ran: %d new call(s)", len(calls)-n)
-	}
-	if got := e.c.stage(r); got != "pr" {
-		t.Errorf("stage = %q, want pr", got)
-	}
-}
-
 // A request left blocked (say, by a revise that failed because its PRs merged meanwhile) closes
 // on the next poll once every PR is merged.
 func TestPollClosesBlockedMerged(t *testing.T) {
