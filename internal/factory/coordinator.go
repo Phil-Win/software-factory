@@ -829,6 +829,9 @@ type baseIssue struct {
 // lists what still keeps it off, or apart from, the base. moved names the repos it rebased.
 func (c *Coordinator) baseIssues(ctx context.Context, r *Request) (issues []baseIssue, moved []string, err error) {
 	for _, repo := range r.App.Repos {
+		if r.merged[repo.Name] {
+			continue // nothing of this request's goes there any more (halfmerged.go)
+		}
 		dir := c.repoDir(r, repo)
 		base := repo.BaseBranch()
 		if rebaseInProgress(ctx, dir) {
@@ -887,7 +890,7 @@ func (c *Coordinator) syncBases(ctx context.Context, r *Request) (ok bool, err e
 	found := describeIssues(issues)
 	c.say(ctx, r, RoleEngineer, "The base moved since this work started and the work doesn't apply cleanly, so the engineer is bringing it onto the latest base:\n"+found)
 	var eng engOut
-	if err := c.invoke(ctx, r, RoleEngineer, "rebase", rebasePrompt(r, issues)+c.notes(r), schemaEngineer, &eng); err != nil {
+	if err := c.invoke(ctx, r, RoleEngineer, "rebase", rebasePrompt(r, issues)+mergedNote(r)+c.notes(r), schemaEngineer, &eng); err != nil {
 		return false, err
 	}
 	if eng.Status == "blocked" {
@@ -951,11 +954,14 @@ func (c *Coordinator) stepRevise(ctx context.Context, r *Request, feedback strin
 	c.setStage(ctx, r, "build")
 	var eng engOut
 	if err := c.invoke(ctx, r, RoleEngineer, "revise", "Phil's feedback on the PR(s):\n\n"+feedback+
-		"\n\nMake the changes. Don't commit or push."+c.notes(r), schemaEngineer, &eng); err != nil {
+		"\n\nMake the changes. Don't commit or push."+mergedNote(r)+c.notes(r), schemaEngineer, &eng); err != nil {
 		return err
 	}
 	if eng.Status == "blocked" {
 		return c.blocked(ctx, r, RoleEngineer, eng.Summary)
+	}
+	if len(r.merged) > 0 { // it may name a change a merged repo still needs
+		c.say(ctx, r, RoleEngineer, eng.Summary)
 	}
 	return c.verifyAndShip(ctx, r, "Address review: "+firstLine(feedback))
 }
@@ -968,13 +974,16 @@ func (c *Coordinator) verifyAndShip(ctx context.Context, r *Request, commitMsg s
 	}
 	var check baCheckOut
 	for round := 1; ; round++ {
+		if ok, err := c.keepMergedOut(ctx, r); !ok {
+			return err
+		}
 		ok, report := c.checks(ctx, r)
 		_ = c.log.Check(r.App.IssueRepo, r.Issue, round, ok, report)
 		if ok {
 			if err := c.writeReview(ctx, r, true); err != nil {
 				return err
 			}
-			if err := c.invoke(ctx, r, RoleBA, "final-check", finalCheckPrompt(r), schemaBACheck, &check); err != nil {
+			if err := c.invoke(ctx, r, RoleBA, "final-check", finalCheckPrompt(r)+mergedCheckNote(r), schemaBACheck, &check); err != nil {
 				return err
 			}
 			if check.Status == "pass" {
@@ -987,7 +996,7 @@ func (c *Coordinator) verifyAndShip(ctx context.Context, r *Request, commitMsg s
 		}
 		c.say(ctx, r, RoleEngineer, fmt.Sprintf("Round %d: fixing.\n```%s```", round, tail(report, 1200)))
 		var eng engOut
-		if err := c.invoke(ctx, r, RoleEngineer, fmt.Sprintf("fix-%d", round), "These failed; fix them. Don't commit or push.\n\n"+report+c.notes(r), schemaEngineer, &eng); err != nil {
+		if err := c.invoke(ctx, r, RoleEngineer, fmt.Sprintf("fix-%d", round), "These failed; fix them. Don't commit or push.\n\n"+report+mergedNote(r)+c.notes(r), schemaEngineer, &eng); err != nil {
 			return err
 		}
 		if eng.Status == "blocked" {
@@ -1047,9 +1056,14 @@ func (c *Coordinator) ship(ctx context.Context, r *Request, commitMsg string, ch
 	msg := fmt.Sprintf("%s\n\nPart of %s\n\nCo-Authored-By: Claude <noreply@anthropic.com>", commitMsg, r.IssueURL)
 	var lines []string
 	var migs []migration
+	late := c.mergedMeanwhile(ctx, r)
+	if len(late) > 0 {
+		c.say(ctx, r, "", fmt.Sprintf("The PR in %s merged while I was working, so I didn't push to it. Anything I'd just changed "+
+			"there isn't in it: mention me in a new message if something's missing.", repoNames(late)))
+	}
 	for _, repo := range r.App.Repos {
 		dir := c.repoDir(r, repo)
-		if !changed(ctx, dir, repo.BaseBranch()) {
+		if r.merged[repo.Name] || !changed(ctx, dir, repo.BaseBranch()) {
 			continue
 		}
 		if err := commitAll(ctx, dir, msg); err != nil {
@@ -1077,6 +1091,10 @@ func (c *Coordinator) ship(ctx context.Context, r *Request, commitMsg string, ch
 		lines = append(lines, fmt.Sprintf("• <%s|%s PR>: review and merge", url, repo.Name))
 	}
 	sortMigrations(migs)
+	if len(lines) == 0 && len(late) > 0 {
+		c.setStage(ctx, r, "pr") // the next poll closes it if every PR has merged
+		return nil
+	}
 	if len(lines) == 0 {
 		return c.blocked(ctx, r, RoleEngineer, "The build produced no changes.")
 	}
@@ -1251,10 +1269,11 @@ func (c *Coordinator) closeMerged(ctx context.Context, r *Request, last time.Tim
 }
 
 // mergedGuard runs before a revise. A merged PR's branch is gone from the fork, so a revise can't
-// push to it: when every PR has merged the request closes instead, and when only some have, the
-// revise is refused and the request goes back to waiting on its open PRs. It reports whether the
-// revise may go ahead.
+// push to it: when every PR has merged the request closes instead; when only some have, the revise
+// goes ahead on the open ones (halfmerged.go); and when the rest were closed, it's refused. It reports
+// whether the revise may go ahead.
 func (c *Coordinator) mergedGuard(ctx context.Context, r *Request) bool {
+	r.merged = nil
 	if len(r.PRs) == 0 {
 		return true
 	}
@@ -1264,16 +1283,19 @@ func (c *Coordinator) mergedGuard(ctx context.Context, r *Request) bool {
 		c.closeMerged(ctx, r, st.last, "Every PR for this request is already merged, so there's nothing left to revise: "+
 			"I've closed it. Mention me in a new message for further changes.\n")
 		return false
-	case len(st.merged) > 0:
-		stage := "pr"
-		if len(st.closed) > 0 {
-			stage = "blocked"
-		}
-		c.setStage(ctx, r, stage)
-		c.say(ctx, r, "", fmt.Sprintf("I didn't revise: %s already merged, and a merged PR can't take more changes. "+
-			"Merge or close the rest (%s), and mention me in a new message for changes to what's merged.",
-			strings.Join(st.merged, ", "), strings.Join(append(st.open, st.closed...), ", ")))
+	case len(st.merged) > 0 && len(st.open) == 0:
+		c.setStage(ctx, r, "blocked")
+		c.say(ctx, r, "", fmt.Sprintf("I didn't revise: %s already merged and %s was closed, so there's no open PR to update. "+
+			"Close this request, and mention me in a new message for further changes.",
+			strings.Join(st.merged, ", "), strings.Join(st.closed, ", ")))
 		return false
+	case len(st.merged) > 0:
+		c.markMerged(r, st.merged)
+		if ok, err := c.keepMergedOut(ctx, r); !ok || err != nil {
+			return false
+		}
+		c.say(ctx, r, "", fmt.Sprintf("Already merged, so I'll leave it as it is: %s. I'm updating only %s.",
+			strings.Join(st.merged, ", "), strings.Join(st.open, ", ")))
 	}
 	return true
 }

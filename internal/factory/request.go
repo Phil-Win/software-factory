@@ -30,6 +30,8 @@ type Request struct {
 	pending       int      // jobs queued, held or running for this request (guarded by Coordinator.mu)
 	running       bool     // one of them is running now
 	splitting     bool     // an approved split is opening its threads (guarded by Coordinator.mu)
+
+	merged map[string]bool // repos whose PR has merged, as of the current revise (job loop only)
 }
 
 type TestCommand struct {
