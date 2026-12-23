@@ -3,6 +3,9 @@
 One copy per suite, as a systemd service on its host: `software-factory@<suite>`. Each suite keeps
 its own config, rules and host details in its own private repo; this page is the generic part.
 
+
+Every role also reads the suite's vision: the Markdown files in `vision/` of the hq repo (see `docs/vision.md`).
+
 ## How a request flows
 
 1. Phil mentions the app in its channel, e.g. `@Software Factory add a CSV export to the sell plan`.

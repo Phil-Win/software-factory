@@ -79,6 +79,8 @@ type Coordinator struct {
 	current     int64
 	lastID      int64
 
+	visions map[string]visionEntry // issue repo -> its vision section (vision.go; guarded by mu)
+
 	now   func() time.Time                     // test hook
 	after func(time.Duration) <-chan time.Time // test hook: the resume timer
 }
@@ -527,6 +529,7 @@ func (c *Coordinator) system(role string, r *Request) string {
 		b.WriteString("\n\n# Suite rules\n\n")
 		b.WriteString(c.rules)
 	}
+	b.WriteString(c.vision(r))
 	fmt.Fprintf(&b, "\n\n# This request\n\nApp: %s. Issue: %s. Repos (folders in your working directory):\n", r.App.Name, r.IssueURL)
 	for _, repo := range r.App.Repos {
 		fmt.Fprintf(&b, "- %s (%s, base %s)\n", repo.Name, repo.Upstream, repo.BaseBranch())

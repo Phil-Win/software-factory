@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -236,4 +237,43 @@ func ParsePRURL(url string) (repo string, n int, ok bool) {
 		return "", 0, false
 	}
 	return f[0] + "/" + f[1], n, true
+}
+
+// DocFile is one Markdown file read from a repo's default branch.
+type DocFile struct {
+	Name, Text string
+}
+
+// DirDocs reads the Markdown files directly under dir on repo's default branch, in name order.
+// A missing dir is no files and no error.
+func DirDocs(ctx context.Context, repo, dir string) ([]DocFile, error) {
+	out, err := run(ctx, "", "api", fmt.Sprintf("repos/%s/contents/%s", repo, dir))
+	if err != nil {
+		if strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), "Not Found") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var entries []struct {
+		Name, Path, Type string
+	}
+	if out == "" {
+		return nil, nil
+	}
+	if err := json.Unmarshal([]byte(out), &entries); err != nil {
+		return nil, nil // a file, not a dir, or something unexpected: no docs
+	}
+	var docs []DocFile
+	for _, e := range entries {
+		if e.Type != "file" || !strings.HasSuffix(strings.ToLower(e.Name), ".md") {
+			continue
+		}
+		text, err := run(ctx, "", "api", fmt.Sprintf("repos/%s/contents/%s", repo, e.Path), "-H", "Accept: application/vnd.github.raw")
+		if err != nil {
+			return nil, err
+		}
+		docs = append(docs, DocFile{Name: e.Name, Text: text})
+	}
+	sort.Slice(docs, func(i, j int) bool { return docs[i].Name < docs[j].Name })
+	return docs, nil
 }

@@ -330,6 +330,8 @@ case "$1 $2" in
   "pr create") echo https://github.com/o/app1/pull/3 ;;
   "pr view") cat ` + bin + `/state-$(basename "$3") 2>/dev/null || cat ` + bin + `/pr-state 2>/dev/null || echo MERGED ;;
   "api --paginate") cat ` + bin + `/added 2>/dev/null ;;
+  "api repos/o/app1/contents/vision") cat ` + bin + `/vision.json 2>/dev/null ;;
+  "api repos/o/app1/contents/vision/"*) cat ` + bin + `/vision-$(basename "$2") 2>/dev/null ;;
 esac
 `
 	os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755)
