@@ -465,7 +465,7 @@ func (c *Coordinator) system(role string, r *Request) string {
 			fmt.Fprintf(&b, "  Checks that must pass, run from the repo root: `%s`\n", strings.Join(repo.Checks, "`, `"))
 		}
 	}
-	if da := c.cfg.DataAccessFor(role); da != nil {
+	if da := c.cfg.DataAccessForApp(r.App, role); da != nil {
 		var servers []string
 		for _, t := range da.AllowedTools {
 			if s := "`mcp__" + strings.SplitN(strings.TrimPrefix(t, "mcp__"), "__", 2)[0] + "`"; !slices.Contains(servers, s) {
@@ -497,7 +497,7 @@ func (c *Coordinator) invoke(ctx context.Context, r *Request, role, step, prompt
 		Resume:       resume,
 		Timeout:      time.Duration(c.cfg.RunTimeoutMinutes) * time.Minute,
 	}
-	da := c.cfg.DataAccessFor(role)
+	da := c.cfg.DataAccessForApp(r.App, role)
 	if role == RoleBA {
 		o.Mode, o.AllowedTools = "dontAsk", baTools
 		if da != nil {

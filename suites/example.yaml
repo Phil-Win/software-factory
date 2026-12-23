@@ -23,6 +23,7 @@ models: {}                  # role -> model (business-analyst, engineer, e2e-tes
 #   mcp_config: /etc/software-factory/example.data-mcp.json
 #   allowed_tools: [mcp__shop]
 #   roles: [business-analyst, engineer, tester]
+# An app can have its own data_access block (same fields), which replaces this one for its requests.
 
 apps:
   - key: shop
