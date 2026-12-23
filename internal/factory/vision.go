@@ -41,14 +41,12 @@ func (c *Coordinator) vision(r *Request) string {
 		return e.text
 	}
 	docs, err := gh.DirDocs(c.ctx, repo, visionDir)
-	if err != nil {
-		log.Printf("reading %s/%s: %v", repo, visionDir, err)
-		if ok {
-			return e.text // keep the last good copy
-		}
-		return ""
-	}
 	text := visionText(repo, docs)
+	if err != nil {
+		// Keep the last good copy (or none) and don't ask again until the cache runs out.
+		log.Printf("reading %s/%s: %v", repo, visionDir, err)
+		text = e.text
+	}
 	c.mu.Lock()
 	c.visions[repo] = visionEntry{text: text, at: c.now()}
 	c.mu.Unlock()
