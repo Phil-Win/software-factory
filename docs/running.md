@@ -192,6 +192,24 @@ JSON without `mcpServers`, an empty `allowed_tools` or `roles`, an entry that is
 `mcp__<server>[__<tool>]`, an entry naming a server that isn't in the JSON, or an unknown role. Each
 message starts with `data_access:`. At startup the log says `data access: …` with the roles and path.
 
+**Per app.** An app can have its own `data_access` block, with the same fields, under its entry in
+`apps`. For that app's requests it **replaces** the suite's block entirely: its roles get only its
+servers, and a role it doesn't list gets none, even if the suite's block lists it. Apps without one
+use the suite's. Use it to scope each app to its own data, for example a research lab that may read
+only its own datasets:
+
+```yaml
+apps:
+  - key: weather
+    data_access:
+      mcp_config: /etc/software-factory/<suite>.weather-mcp.json
+      allowed_tools: [mcp__polyback, mcp__polyweather]
+      roles: [business-analyst, engineer]
+```
+
+The config check validates each app's block the same way; its messages start `app "<key>": data_access:`.
+At startup the log has one `data access for app <key>` line per enabled app with a block.
+
 Keep the servers' tokens out of the factory's environment: have the JSON's launcher load its own env
 file (for example `"command": "sh", "args": ["-c", "set -a; . /etc/software-factory/<suite>.data.env; exec <server>"]`)
 rather than adding it to the service's `EnvironmentFile`, so roles without access never have them.

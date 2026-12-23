@@ -53,19 +53,36 @@ var dataRoles = map[string]string{
 	"e2e-tester":       "e2e-tester",
 }
 
-// DataAccessFor returns the data_access block when role (business-analyst, engineer, e2e-tester;
-// tester also works) is listed in it, or nil.
+// DataAccessFor returns the suite's data_access block when role (business-analyst, engineer,
+// e2e-tester; tester also works) is listed in it, or nil.
 func (c *Config) DataAccessFor(role string) *DataAccess {
-	if c == nil || c.DataAccess == nil {
+	if c == nil {
+		return nil
+	}
+	return c.DataAccess.forRole(role)
+}
+
+// DataAccessForApp is DataAccessFor for one app's requests: the app's own data_access when it
+// has one (the suite's is then ignored for it, even for roles the app's block doesn't list),
+// otherwise the suite's.
+func (c *Config) DataAccessForApp(app *App, role string) *DataAccess {
+	if app != nil && app.DataAccess != nil {
+		return app.DataAccess.forRole(role)
+	}
+	return c.DataAccessFor(role)
+}
+
+func (d *DataAccess) forRole(role string) *DataAccess {
+	if d == nil {
 		return nil
 	}
 	want, ok := dataRoles[role]
 	if !ok {
 		return nil
 	}
-	for _, r := range c.DataAccess.Roles {
+	for _, r := range d.Roles {
 		if dataRoles[r] == want {
-			return c.DataAccess
+			return d
 		}
 	}
 	return nil
@@ -121,6 +138,10 @@ type App struct {
 	Channel    Channel `yaml:"channel"`
 	IssueRepo  string  `yaml:"issue_repo"` // owner/name where request issues live
 	Repos      []Repo  `yaml:"repos"`      // the first repo holds docs/changes/
+	// DataAccess, optional: this app's own read-only MCP servers. When set, it replaces the
+	// suite's data_access for this app's requests (no merging), so each app can be scoped to
+	// its own data.
+	DataAccess *DataAccess `yaml:"data_access"`
 }
 
 type Repo struct {
@@ -177,8 +198,14 @@ func Load(path string) (*Config, error) {
 	if c.RulesFile != "" && !filepath.IsAbs(c.RulesFile) {
 		c.RulesFile = filepath.Join(filepath.Dir(path), c.RulesFile)
 	}
-	if d := c.DataAccess; d != nil && d.MCPConfig != "" && !filepath.IsAbs(d.MCPConfig) {
-		d.MCPConfig = filepath.Join(filepath.Dir(path), d.MCPConfig)
+	blocks := []*DataAccess{c.DataAccess}
+	for i := range c.Apps {
+		blocks = append(blocks, c.Apps[i].DataAccess)
+	}
+	for _, d := range blocks {
+		if d != nil && d.MCPConfig != "" && !filepath.IsAbs(d.MCPConfig) {
+			d.MCPConfig = filepath.Join(filepath.Dir(path), d.MCPConfig)
+		}
 	}
 	if c.MaxFixRounds == 0 {
 		c.MaxFixRounds = 3
@@ -252,6 +279,13 @@ func (c *Config) validate() error {
 	}
 	if c.DataAccess != nil {
 		errs = append(errs, c.DataAccess.validate()...)
+	}
+	for _, a := range c.Apps {
+		if a.DataAccess != nil {
+			for _, e := range a.DataAccess.validate() {
+				errs = append(errs, fmt.Sprintf("app %q: %s", a.Key, e))
+			}
+		}
 	}
 	if len(errs) > 0 {
 		return fmt.Errorf("config: %s", strings.Join(errs, "; "))
