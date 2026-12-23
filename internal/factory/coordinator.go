@@ -43,6 +43,7 @@ const (
 )
 
 type job struct {
+	id   int64  // set at enqueue for request jobs; the saved queue's key (persist.go)
 	kind string // ba, approve, build, revise, poll
 	req  *Request
 	text string
@@ -72,6 +73,12 @@ type Coordinator struct {
 	pauseSeq    int
 	held        []job
 
+	// The saved queue (persist.go): every request job from enqueue until it finishes, in order,
+	// and the one running now (guarded by mu).
+	outstanding []job
+	current     int64
+	lastID      int64
+
 	now   func() time.Time                     // test hook
 	after func(time.Duration) <-chan time.Time // test hook: the resume timer
 }
@@ -96,6 +103,12 @@ func (c *Coordinator) add(r *Request) {
 }
 
 func (c *Coordinator) enqueue(j job) {
+	if j.req != nil && j.id == 0 {
+		c.mu.Lock()
+		c.lastID++
+		j.id = c.lastID
+		c.mu.Unlock()
+	}
 	c.track(j, +1)
 	select {
 	case c.jobs <- j:
@@ -115,7 +128,21 @@ func (c *Coordinator) track(j job, d int) {
 	if j.req.pending += d; j.req.pending < 0 {
 		j.req.pending = 0
 	}
+	if d > 0 {
+		c.outstanding = append(c.outstanding, j)
+	} else {
+		for i, o := range c.outstanding {
+			if o.id == j.id {
+				c.outstanding = append(c.outstanding[:i], c.outstanding[i+1:]...)
+				break
+			}
+		}
+		if c.current == j.id {
+			c.current = 0
+		}
+	}
 	c.mu.Unlock()
+	c.persist()
 }
 
 func (c *Coordinator) setRunning(r *Request, on bool) {
@@ -131,7 +158,9 @@ func (c *Coordinator) setRunning(r *Request, on bool) {
 // paused for the Claude usage limit, role jobs are held (polls still run) until the resume timer
 // fires.
 func (c *Coordinator) Run(ctx context.Context) {
-	c.recover(ctx)
+	saved := c.loadState()
+	c.recover(ctx, saved.savedKeys())
+	c.restore(saved)
 	tick := time.NewTicker(time.Duration(c.cfg.PollMinutes) * time.Minute)
 	defer tick.Stop()
 	var resume <-chan time.Time
@@ -149,6 +178,13 @@ func (c *Coordinator) Run(ctx context.Context) {
 		}
 	}
 	scheduleDaily()
+	c.mu.Lock()
+	until, s := c.pausedUntil, c.pauseSeq
+	c.mu.Unlock()
+	if !until.IsZero() { // a pause restored from the saved queue
+		seq = s
+		resume = c.after(until.Sub(c.now()))
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -200,6 +236,12 @@ func (c *Coordinator) do(ctx context.Context, j job) {
 	}
 	var err error
 	c.setRunning(j.req, true)
+	if j.req != nil {
+		c.mu.Lock()
+		c.current = j.id
+		c.mu.Unlock()
+		c.persist()
+	}
 	defer func() {
 		c.setRunning(j.req, false)
 		if j.req != nil && (!errors.As(err, new(*LimitError)) || c.isDone(j.req)) {
@@ -354,6 +396,7 @@ func (c *Coordinator) Reply(channel, threadTS, user, ts, text string) {
 			c.mu.Lock()
 			r.Notes = append(r.Notes, text)
 			c.mu.Unlock()
+			c.persist()
 			c.slack.React(ctx, channel, ts, "memo")
 			return
 		}
@@ -373,6 +416,7 @@ func (c *Coordinator) Reply(channel, threadTS, user, ts, text string) {
 		c.mu.Lock()
 		r.Notes = append(r.Notes, text)
 		c.mu.Unlock()
+		c.persist()
 		c.slack.React(ctx, channel, ts, "memo")
 	case "pr":
 		c.event(r, runlog.ActorOwner, "review")
@@ -389,6 +433,7 @@ func (c *Coordinator) Reply(channel, threadTS, user, ts, text string) {
 		c.mu.Lock()
 		r.Notes = append(r.Notes, text)
 		c.mu.Unlock()
+		c.persist()
 		c.say(ctx, r, "", "Noted. Reply `retry` to run the step again with your notes.")
 	case "done":
 		c.say(ctx, r, "", "This request is closed. Mention me in a new message to start another.")
@@ -1231,7 +1276,7 @@ func (c *Coordinator) mergedGuard(ctx context.Context, r *Request) bool {
 }
 
 // recover rebuilds state from open factory issues after a restart.
-func (c *Coordinator) recover(ctx context.Context) {
+func (c *Coordinator) recover(ctx context.Context, saved map[string]bool) {
 	for i := range c.cfg.Apps {
 		app := &c.cfg.Apps[i]
 		if !app.Enabled {
@@ -1252,7 +1297,9 @@ func (c *Coordinator) recover(ctx context.Context) {
 			if err := c.log.AddRequest(app.Key, app.IssueRepo, is.Number, is.URL, is.Title, is.CreatedAt); err != nil {
 				log.Printf("runlog: %v", err)
 			}
-			building := r.Stage == "build" // read before add: from then on other goroutines can change it
+			// A build with a saved job carries on when the queue is restored; one without was cut off
+			// with nothing saved (an older engine, or a lost state file) and waits for `retry`.
+			building := r.Stage == "build" && !saved[r.Key()] // read before add: from then on other goroutines can change it
 			c.add(r)
 			if building {
 				c.setStage(ctx, r, "blocked")

@@ -117,7 +117,8 @@ Any other failure blocks as before.
   confirmations give the resume time.
 - **Resume:** at the resume time the factory posts a "Resumed" line in the log channel and runs the
   waiting jobs. A run that hits the limit again extends the pause (no second thread post).
-- The pause isn't kept across a restart: waiting jobs are lost, as the queue always is.
+- A restart keeps the pause and the queue: every waiting job, the resume time and Phil's notes are saved
+  to `<data_dir>/state/queue.json` and restored on start (see *Restarts*).
 
 Work products go in the PR: `docs/changes/<date>-<slug>/requirements.md`, `spec.md`, `tests.md`.
 
@@ -240,7 +241,7 @@ with write access runs it once or creates them), then exits.
 | Task | Command (on the host) |
 | --- | --- |
 | Status / logs | `systemctl status software-factory@<suite>`, `journalctl -u software-factory@<suite> -f` |
-| Restart | `sudo systemctl restart software-factory@<suite>` (open requests are recovered from their issues; a build that was running is marked blocked, reply `retry`) |
+| Restart | `sudo systemctl restart software-factory@<suite>` (open requests are recovered from their issues; queued and held jobs, the usage-limit pause and Phil's notes come back from `state/queue.json`, and a step that was running runs again. Only a build with nothing saved, from an older engine or a lost state file, is marked blocked: reply `retry`) |
 | Run log | `sqlite3 ~<linux-user>/factory-data/factory.db 'select role, step, output_tokens, cost_usd from runs order by id desc limit 20'` |
 | Request worktrees | `~<linux-user>/factory-data/work/<app>-<issue>/` |
 
