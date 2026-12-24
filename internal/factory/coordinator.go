@@ -792,6 +792,9 @@ func splitFeatures(in []splitFeature) []splitFeature {
 }
 
 func (c *Coordinator) stepBuild(ctx context.Context, r *Request) error {
+	if err := c.addMissing(ctx, r); err != nil {
+		return err
+	}
 	if c.hasWork(r) {
 		// A build already ran (e.g. it failed at the push): never reset its work.
 		return c.stepResume(ctx, r)
@@ -1007,6 +1010,9 @@ func rebasePrompt(r *Request, issues []baseIssue) string {
 // already passed it, ship; otherwise go through the fix rounds and the final check again.
 func (c *Coordinator) stepResume(ctx context.Context, r *Request) error {
 	c.setStage(ctx, r, "build")
+	if err := c.addMissing(ctx, r); err != nil {
+		return err
+	}
 	if ok, err := c.syncBases(ctx, r); !ok {
 		return err
 	}
@@ -1026,6 +1032,9 @@ func (c *Coordinator) stepRevise(ctx context.Context, r *Request, feedback strin
 		return nil
 	}
 	c.setStage(ctx, r, "build")
+	if err := c.addMissing(ctx, r); err != nil {
+		return err
+	}
 	var eng engOut
 	if err := c.invoke(ctx, r, RoleEngineer, "revise", "Phil's feedback on the PR(s):\n\n"+feedback+
 		"\n\nMake the changes. Don't commit or push."+mergedNote(r)+c.notes(r), schemaEngineer, &eng); err != nil {
