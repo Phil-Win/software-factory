@@ -318,22 +318,41 @@ func (c *Coordinator) NewRequestFiles(channel, user, ts, text string, files []sl
 		log.Printf("ignoring mention in %s from %s: app configured=%t owner=%t empty=%t", channel, user, app != nil, c.cfg.IsOwner(user), empty)
 		return
 	}
-	if text == "" {
-		text = "(See the attached files.)"
-	}
 	log.Printf("new request in %s (%s) ts=%s", channel, app.Key, ts)
 	go func() {
 		ctx := c.ctx
 		c.slack.React(ctx, channel, ts, "eyes")
-		_, _ = c.openRequest(ctx, app, channel, ts, text, files, "")
+		if c.newPlan(ctx, app, channel, ts, text, files) {
+			return
+		}
+		if text == "" {
+			text = "(See the attached files.)"
+		}
+		_, _ = c.openRequest(ctx, app, channel, ts, text, files, openOpts{after: afterLines(app.IssueRepo, text)})
 	}()
 }
 
+// openOpts is what openRequest knows about a request besides its message.
+type openOpts struct {
+	from  string     // a line naming where it came from (a split, a fix), added to the issue body
+	after []string   // the requests it waits for (waits.go)
+	plan  *splitPlan // it's a plan: propose this instead of asking the analyst (plan.go)
+	title string     // its title, when that isn't the text's first line
+}
+
 // openRequest opens a request for a message that's already in Slack (channel, ts): the issue, the
-// run log row, the "Opened" post in its thread, and the business analyst's first job. from, when
-// set, is a line naming where the request came from (a split), added to the issue body.
-func (c *Coordinator) openRequest(ctx context.Context, app *config.App, channel, ts, text string, files []slackbot.File, from string) (*Request, error) {
+// run log row, the "Opened" post in its thread, and the business analyst's first job (saved for later
+// when the request waits for others).
+func (c *Coordinator) openRequest(ctx context.Context, app *config.App, channel, ts, text string, files []slackbot.File, o openOpts) (*Request, error) {
 	r := &Request{App: app, Channel: channel, ThreadTS: ts, Title: Title(text), Slug: Slugify(Title(text)), Date: today(), Stage: "requirements", Text: text}
+	if o.title != "" {
+		r.Title, r.Slug = Title(o.title), Slugify(Title(o.title))
+	}
+	open, stopped := c.depStates(o.after)
+	from := o.from
+	if waits := append(open, stopped...); len(waits) > 0 {
+		from = strings.TrimSpace(from + "\nWaits for " + strings.Join(waits, ", ") + ".")
+	}
 	link := c.slack.Permalink(ctx, channel, ts)
 	body := fmt.Sprintf("%s\n\n---\nRequested by Phil in Slack: %s\n\n%s", text, link, Marker(channel, ts, r.Slug, r.Date))
 	if from != "" {
@@ -350,6 +369,21 @@ func (c *Coordinator) openRequest(ctx context.Context, app *config.App, channel,
 		log.Printf("runlog: %v", err)
 	}
 	c.event(r, runlog.ActorOwner, "request")
+	if o.plan != nil {
+		c.add(r)
+		c.say(ctx, r, "", fmt.Sprintf("Opened <%s|%s#%d>: a plan with %d parts.", url, app.IssueRepo, n, len(o.plan.Features)))
+		return r, c.proposePlan(ctx, r, o.plan)
+	}
+	if len(open)+len(stopped) > 0 {
+		r.wait = &waitState{After: o.after, Text: text + c.saveAttachments(ctx, r, ts, files)}
+		c.add(r)
+		c.persist()
+		c.event(r, runlog.ActorFactory, "wait")
+		c.say(ctx, r, "", fmt.Sprintf("Opened <%s|%s#%d>. :hourglass: It waits for %s, and starts by itself once that has merged. "+
+			"Anything you reply until then is kept for it; `start now` starts it anyway.", url, app.IssueRepo, n, c.depNames(append(open, stopped...))))
+		c.checkWait(ctx, r)
+		return r, nil
+	}
 	c.add(r)
 	opened := fmt.Sprintf("Opened <%s|%s#%d>. The business analyst is reading it.", url, app.IssueRepo, n)
 	if note := c.pauseNote("business analyst"); note != "" {
@@ -397,6 +431,9 @@ func (c *Coordinator) Reply(channel, threadTS, user, ts, text string) {
 			c.slack.React(ctx, channel, ts, "eyes")
 			go c.finishClose(ctx, r, closeByOwner, running)
 		}
+		return
+	}
+	if c.waitReply(ctx, r, ts, text) {
 		return
 	}
 	if until, paused := c.paused(); paused {
@@ -521,6 +558,10 @@ func (c *Coordinator) Action(actionID, value, user, channel, threadTS string) {
 		}
 		c.setStage(ctx, r, "build")
 		_, _ = gh.Comment(ctx, r.App.IssueRepo, r.Issue, "Requirements approved by Phil.")
+		if w := c.waitOf(r); w != nil {
+			c.say(ctx, r, "", ":white_check_mark: Requirements approved. The build starts by itself once this has merged: "+c.depNames(c.unmerged(w.After))+".")
+			return
+		}
 		c.say(ctx, r, "", ":white_check_mark: Requirements approved. The engineer is writing the spec; the tester writes acceptance tests next."+c.pauseNote("engineer"))
 		c.enqueue(job{kind: "build", req: r})
 	case actChanges:
@@ -728,14 +769,24 @@ func (c *Coordinator) stepBA(ctx context.Context, r *Request, text string) error
 	return err
 }
 
-// splitFeatures keeps the features that have request text.
+// splitFeatures keeps the features that have request text, with their order numbers matching.
 func splitFeatures(in []splitFeature) []splitFeature {
 	var out []splitFeature
-	for _, f := range in {
+	at := map[int]int{} // its number in -> its number out
+	for i, f := range in {
 		f.Title, f.Request = strings.TrimSpace(f.Title), strings.TrimSpace(f.Request)
-		if f.Request != "" {
-			out = append(out, f)
+		if f.Request == "" {
+			continue
 		}
+		var after []int
+		for _, n := range f.After {
+			if k := at[n]; k > 0 && !slices.Contains(after, k) { // only an earlier feature that was kept
+				after = append(after, k)
+			}
+		}
+		f.After, f.Refs = after, nil
+		out = append(out, f)
+		at[i+1] = len(out)
 	}
 	return out
 }
@@ -1259,6 +1310,7 @@ func (c *Coordinator) poll(ctx context.Context) {
 		}
 	}
 	c.pollClosedIssues(ctx)
+	c.checkWaits(ctx)
 }
 
 // closeMerged records the merge, closes the issue and posts the Merged message (plus any

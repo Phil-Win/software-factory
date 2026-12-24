@@ -25,6 +25,8 @@ Every role also reads the suite's vision: the Markdown files in `vision/` of the
    person closes a request without merging; see *Closing a request*). If it stops partway, what
    was opened stays open and approving again opens the rest. No spec or build runs for the
    original.
+   A feature that needs an earlier one first is marked "after 1" and waits for it (*Requests that wait
+   for others*). A request you've already broken down can be posted as a plan (*Plans*).
 4. On **Approve** (stage `factory:build`): the **engineer** writes `spec.md`, the **E2E tester**
    writes acceptance tests (failing), then the engineer builds until they pass.
 5. The coordinator runs every changed repo's checks plus the acceptance tests, then the business
@@ -61,6 +63,42 @@ only if something is still in the way after that, naming the conflicting files o
 migration; the work is left as it was. Test commands the tester returns run exactly as written, so
 one with a `<...>` placeholder goes back to the tester once, then blocks.
 
+**Requests that wait for others.** A request can come after others: put a line like `After: #12, #13`
+in its text (`owner/repo#12` for another app's issue repo), reply `after #12` in its thread before it's
+built, or let a split or plan set the order. It opens as usual, but no step runs until every one of
+them has merged. Then it starts by itself at the next poll, so the analyst reads the code as it is by
+then, and the other requests carry on meanwhile. Merged is what counts: not a migration applied after
+the merge, nor the **Works** button.
+
+- While it waits: `start now` starts it anyway, `after #n` changes what it waits for, `close` drops it,
+  and anything else you reply is kept for its first step. If its requirements were already written, you can still
+  approve them; the build starts once the others have merged.
+- If one it waits for closes without merging, the request isn't started: its thread says so once, and
+  the status report lists it under *Waiting on you*. If one is split, it waits for all the parts.
+- The status report lists the rest under *Waiting for other requests*. The issue keeps its stage label.
+  The waits are in `state/queue.json` (`waits`), so a restart keeps them.
+
+**Plans.** To queue a set of requests you've already broken down, post one message, or attach a `.md` or
+`.txt` file to a message that only says `plan`:
+
+```
+Plan: Inventory rework
+After: #12
+
+Part 1: Clean up the page
+What to do, in your words.
+
+Part 2: Prices from the new source
+After: 1, #13
+What to do.
+```
+
+`After` is optional: above part 1 it's for every part; directly under a part's title it's for that part,
+naming earlier parts by number and other requests with `#`. No role reads the plan. The factory lists
+the parts and what each waits for, and on **Approve** posts each one word for word as its own request,
+as for a split. A plan it can't read (parts out of order, an unknown request) opens nothing and the
+reply says what to fix. The limit is 60,000 characters.
+
 **Attachments.** Files on Phil's messages (a new request or a thread reply) are saved to
 `<work dir>/attachments/` and the role is told where they are; Claude Code's Read tool opens images,
 PDFs and text. Other file types, and files over 20 MB, are named in the prompt as not saved. The
@@ -77,7 +115,7 @@ always resumes, since its conversation holds Phil's answers.
 **Status report.** Mention the factory with `status` (top level, in an app channel or the log
 channel) and it answers in a thread: *Waiting on you* (questions to answer, requirements to approve,
 PRs to review and merge, blocked requests), *In progress* (running, queued, or held for the usage
-limit) and *Shipped* (merged in the last 24 h; `status 7d` for 7 days). Each line links the request's
+limit), *Waiting for other requests* (when there are any) and *Shipped* (merged in the last 24 h; `status 7d` for 7 days). Each line links the request's
 thread, its issue and its PRs. Only owners get an answer, and a `status` mention never opens a
 request (a longer message that starts with "status" still does). With `daily_report: "HH:MM"` (in
 `timezone`, default UTC) the same report goes to the log channel every day.

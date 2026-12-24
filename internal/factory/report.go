@@ -58,14 +58,15 @@ func (c *Coordinator) statusReport(ctx context.Context, days int) string {
 	type snap struct {
 		stage            string
 		pending, running bool
+		wait             *waitState
 	}
 	snaps := map[*Request]snap{}
 	for _, r := range open {
-		snaps[r] = snap{r.Stage, r.pending > 0, r.running}
+		snaps[r] = snap{r.Stage, r.pending > 0, r.running, r.wait}
 	}
 	c.mu.Unlock()
 
-	var waiting, working, shipped []reportItem
+	var waiting, working, later, shipped []reportItem
 	for _, r := range open {
 		s := snaps[r]
 		it := reportItem{app: r.App.Name, title: r.Title, thread: c.slack.Permalink(ctx, r.Channel, r.ThreadTS), issue: r.IssueURL, prs: r.PRs}
@@ -83,6 +84,16 @@ func (c *Coordinator) statusReport(ctx context.Context, days int) string {
 		case s.pending:
 			it.what = "queued"
 			working = append(working, it)
+		case s.wait != nil && len(s.wait.Stopped) > 0:
+			it.what = "waits for " + shortKeys(r.App.IssueRepo, s.wait.Stopped) + ", which won't merge: reply `start now`, `after #n` or `close`"
+			waiting = append(waiting, it)
+		case s.wait != nil:
+			open, _ := c.depStates(s.wait.After)
+			it.what = "after " + shortKeys(r.App.IssueRepo, open)
+			if len(open) == 0 {
+				it.what = "starts at the next check"
+			}
+			later = append(later, it)
 		default:
 			switch s.stage {
 			case "requirements":
@@ -123,6 +134,7 @@ func (c *Coordinator) statusReport(ctx context.Context, days int) string {
 	}
 	byTitle(waiting)
 	byTitle(working)
+	byTitle(later)
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "*Factory status* · %s · %s\n", c.cfg.Suite, now.In(loc).Format("Mon Jan 2 15:04 MST"))
@@ -137,6 +149,9 @@ func (c *Coordinator) statusReport(ctx context.Context, days int) string {
 	}
 	section("Waiting on you", "Nothing.", waiting, func(it reportItem) string { return reportLine(it, it.what) })
 	section("In progress", "Nothing running.", working, func(it reportItem) string { return reportLine(it, it.what) })
+	if len(later) > 0 {
+		section("Waiting for other requests", "", later, func(it reportItem) string { return reportLine(it, it.what) })
+	}
 	span := "24 h"
 	if days > 1 {
 		span = fmt.Sprintf("%d days", days)

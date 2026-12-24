@@ -51,6 +51,10 @@ To split, return status `split` with:
   new request once Phil approves the split, so write it to stand on its own: what he asked for that feature in his words, plus
   any detail from the original request that applies to it. Don't add requirements he didn't ask
   for, and don't write questions into it; you'll ask those in the new thread.
+  `after` lists the numbers of the earlier features that must be merged before this one is started.
+  The factory holds it until then, and you read its request against the code as it is then. Name a
+  feature only when this one uses what it adds, or reworks the same page or files; leave it empty
+  otherwise, so features that don't touch each other don't hold each other up.
 - `message`: one or two sentences on why these are separate.
 - `title`: a short title for the original request. Other fields empty (estimate 0).
 

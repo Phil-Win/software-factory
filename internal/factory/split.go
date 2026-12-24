@@ -29,6 +29,8 @@ type splitPlan struct {
 	Why      string         `json:"why"`
 	Features []splitFeature `json:"features"`
 	Opened   []splitOpened  `json:"opened,omitempty"`
+	After    []string       `json:"after,omitempty"` // requests every part waits for
+	Plan     bool           `json:"plan,omitempty"`  // Phil's own plan (plan.go)
 }
 
 type splitOpened struct {
@@ -101,20 +103,102 @@ func (c *Coordinator) proposeSplit(ctx context.Context, r *Request, why, title s
 		intro = w + "\n\n" + intro
 	}
 	c.say(ctx, r, RoleBA, intro)
-	var list strings.Builder
 	for i, f := range fs {
-		text := featureText(f)
-		c.say(ctx, r, RoleBA, fmt.Sprintf("*%d of %d*\n\n%s", i+1, len(fs), text))
-		fmt.Fprintf(&list, "%d. %s\n", i+1, firstLine(text))
+		c.say(ctx, r, RoleBA, fmt.Sprintf("*%d of %d*\n\n%s", i+1, len(fs), featureText(f)))
 	}
 	c.event(r, runlog.ActorFactory, "split_proposed")
+	return c.splitGate(ctx, r)
+}
+
+// proposePlan asks Phil to approve a plan he wrote. Its parts aren't repeated: they're his message.
+func (c *Coordinator) proposePlan(ctx context.Context, r *Request, p *splitPlan) error {
+	if err := c.writeSplit(r, p); err != nil {
+		return err
+	}
+	c.event(r, runlog.ActorFactory, "split_proposed")
+	return c.splitGate(ctx, r)
+}
+
+// splitGate posts the parts, what each waits for, and the buttons.
+func (c *Coordinator) splitGate(ctx context.Context, r *Request) error {
+	p, err := c.readSplit(r)
+	if err != nil {
+		return err
+	}
+	fs := p.Features
+	var list strings.Builder
+	for i, f := range fs {
+		fmt.Fprintf(&list, "%d. %s%s\n", i+1, firstLine(featureText(f)), afterNote(r.App.IssueRepo, f))
+	}
+	if len(p.After) > 0 {
+		fmt.Fprintf(&list, "All of them wait for %s.\n", shortKeys(r.App.IssueRepo, p.After))
+	}
 	c.setStage(ctx, r, "approval")
+	if p.Plan {
+		text := fmt.Sprintf("*Open these %d requests?*\n\n%s\nApprove and I'll post each part, word for word, as a new message in <#%s> with its own "+
+			"request, then close this thread. A part that comes after others starts by itself once they've merged. "+
+			"To change something, reply `close`, then post the plan again.", len(fs), list.String(), r.Channel)
+		_, err := c.slack.Post(ctx, slackbot.Message{Channel: r.Channel, ThreadTS: r.ThreadTS, As: c.as(r, ""),
+			Text: text, Blocks: slackbot.GateBlocks(text, actApproveSplit, actChanges, r.Key())})
+		return err
+	}
 	text := fmt.Sprintf("*Split into %d requests?*\n\n%s\nApprove and I'll post each as a new message in <#%s>, open a request "+
-		"for each (in this order, so the first is read first) and close this thread. Or reply with changes: "+
+		"for each (in this order, so the first is read first) and close this thread. One that comes after others starts by itself once they've merged. Or reply with changes: "+
+		"\"start 3 without waiting\", "+
 		"\"keep 2 and 3 together\", \"drop 4\", or \"keep it as one request\".", len(fs), list.String(), r.Channel)
-	_, err := c.slack.Post(ctx, slackbot.Message{Channel: r.Channel, ThreadTS: r.ThreadTS, As: c.as(r, RoleBA),
+	_, err = c.slack.Post(ctx, slackbot.Message{Channel: r.Channel, ThreadTS: r.ThreadTS, As: c.as(r, RoleBA),
 		Text: text, Blocks: slackbot.GateBlocks(text, actApproveSplit, actChanges, r.Key())})
 	return err
+}
+
+// afterNote is " _(after 1, 2, #12)_", or "" for a part that waits for nothing.
+func afterNote(repo string, f splitFeature) string {
+	var names []string
+	for _, n := range f.After {
+		names = append(names, fmt.Sprint(n))
+	}
+	if len(f.Refs) > 0 {
+		names = append(names, shortKeys(repo, f.Refs))
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return " _(after " + strings.Join(names, ", ") + ")_"
+}
+
+// shortKeys lists requests, dropping the repo from the ones in repo.
+func shortKeys(repo string, keys []string) string {
+	var out []string
+	for _, k := range keys {
+		out = append(out, strings.TrimPrefix(k, repo+"#"))
+		if out[len(out)-1] != k {
+			out[len(out)-1] = "#" + out[len(out)-1]
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+// splitAfter makes every part of a proposal wait for other requests.
+func (c *Coordinator) splitAfter(ctx context.Context, r *Request, after []string) {
+	for _, k := range after {
+		if k == r.Key() || c.log.RequestOutcome(keyParts(k)) == "" {
+			c.say(ctx, r, "", fmt.Sprintf("I can't make these wait for %s, so nothing changed.", k))
+			return
+		}
+	}
+	c.mu.Lock()
+	busy := r.splitting || r.Stage != "approval"
+	c.mu.Unlock()
+	p, err := c.readSplit(r)
+	if busy || err != nil {
+		return
+	}
+	p.After = after
+	if err := c.writeSplit(r, p); err != nil {
+		log.Printf("%s: saving the split: %v", r.Key(), err)
+		return
+	}
+	_ = c.splitGate(ctx, r)
 }
 
 // approveSplit carries out an approved split: a new message and request per feature, then this
@@ -153,7 +237,7 @@ func (c *Coordinator) approveSplit(ctx context.Context, r *Request) {
 			c.splitFailed(ctx, r, p, fmt.Sprintf("posting %q: %v", firstLine(text), err))
 			return
 		}
-		nr, err := c.openRequest(ctx, r.App, r.Channel, ts, text, nil, from)
+		nr, err := c.openRequest(ctx, r.App, r.Channel, ts, text, nil, openOpts{from: from, after: p.waitsFor(f)})
 		if err != nil {
 			c.splitFailed(ctx, r, p, fmt.Sprintf("opening %q: %v", firstLine(text), err))
 			return
@@ -175,6 +259,11 @@ func (c *Coordinator) approveSplit(ctx context.Context, r *Request) {
 		fmt.Fprintf(&slackList, "%d. %s (<%s|%s>)\n", i+1, title, o.IssueURL, o.Issue)
 		fmt.Fprintf(&issueList, "%d. %s: %s\n", i+1, o.Title, o.Issue)
 	}
+	keys := make([]string, 0, len(p.Opened))
+	for _, o := range p.Opened {
+		keys = append(keys, o.Issue)
+	}
+	c.followSplit(ctx, r.Key(), keys)
 	c.mu.Lock()
 	r.Notes, r.taken = nil, nil
 	c.mu.Unlock()
@@ -189,6 +278,18 @@ func (c *Coordinator) approveSplit(ctx context.Context, r *Request) {
 	if err := gh.Close(ctx, r.App.IssueRepo, r.Issue, "Split, with Phil's approval, into separate requests, each in its own thread:\n\n"+issueList.String()); err != nil {
 		log.Printf("%s: closing the issue: %v", r.Key(), err)
 	}
+}
+
+// waitsFor is the requests a part waits for: every part's, its own, and the earlier parts it comes
+// after (opened by now, in order).
+func (p *splitPlan) waitsFor(f splitFeature) []string {
+	out := appendNew(appendNew(nil, p.After...), f.Refs...)
+	for _, n := range f.After {
+		if n >= 1 && n <= len(p.Opened) {
+			out = appendNew(out, p.Opened[n-1].Issue)
+		}
+	}
+	return out
 }
 
 // splitFailed reports a split that stopped partway. What was opened stays open and is saved, so

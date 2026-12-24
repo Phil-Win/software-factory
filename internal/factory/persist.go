@@ -28,6 +28,8 @@ type savedState struct {
 	PausedUntil time.Time           `json:"paused_until,omitzero"`
 	Jobs        []savedJob          `json:"jobs"`
 	Notes       map[string][]string `json:"notes,omitempty"`
+
+	Waits map[string]*waitState `json:"waits,omitempty"` // requests waiting for others (waits.go)
 }
 
 var stateFileMu sync.Mutex
@@ -37,12 +39,15 @@ func (c *Coordinator) stateFile() string { return filepath.Join(c.cfg.DataDir, "
 // persist saves the current queue. Callers must not hold c.mu.
 func (c *Coordinator) persist() {
 	c.mu.Lock()
-	st := savedState{PausedUntil: c.pausedUntil, Notes: map[string][]string{}}
+	st := savedState{PausedUntil: c.pausedUntil, Notes: map[string][]string{}, Waits: map[string]*waitState{}}
 	for _, j := range c.outstanding {
 		st.Jobs = append(st.Jobs, savedJob{ID: j.id, Kind: j.kind, Key: j.req.Key(), Text: j.text, AfterLimit: j.afterLimit,
 			Running: j.id == c.current})
 	}
 	for _, r := range c.reqs {
+		if r.wait != nil && r.Stage != "done" {
+			st.Waits[r.Key()] = r.wait
+		}
 		if n := append(append([]string{}, r.taken...), r.Notes...); len(n) > 0 && r.Stage != "done" {
 			st.Notes[r.Key()] = n
 		}
@@ -84,11 +89,14 @@ func (c *Coordinator) loadState() savedState {
 	return st
 }
 
-// savedKeys is the requests with a saved job: recover leaves these as they are.
+// savedKeys is the requests with a saved job or wait: recover leaves these as they are.
 func (st savedState) savedKeys() map[string]bool {
 	keys := map[string]bool{}
 	for _, j := range st.Jobs {
 		keys[j.Key] = true
+	}
+	for k := range st.Waits {
+		keys[k] = true
 	}
 	return keys
 }
@@ -105,6 +113,11 @@ func (c *Coordinator) restore(st savedState) {
 	for k, n := range st.Notes {
 		if r := byKey[k]; r != nil && r.Stage != "done" {
 			r.Notes = append(n, r.Notes...)
+		}
+	}
+	for k, w := range st.Waits {
+		if r := byKey[k]; r != nil && r.Stage != "done" {
+			r.wait = w
 		}
 	}
 	paused := !st.PausedUntil.IsZero() && st.PausedUntil.After(c.now())

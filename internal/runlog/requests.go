@@ -61,6 +61,13 @@ func (l *Log) RequestTitle(issueRepo string, issue int) string {
 	return t.String
 }
 
+// RequestOutcome returns a request's outcome, or "" when there's no such request.
+func (l *Log) RequestOutcome(issueRepo string, issue int) string {
+	var o sql.NullString
+	_ = l.db.QueryRow(`SELECT outcome FROM requests WHERE issue_repo=? AND issue=?`, issueRepo, issue).Scan(&o)
+	return o.String
+}
+
 // Plan records the business analyst's classification and up-front estimate. It is locked once the
 // requirements are approved, so it can't drift toward what the build turned out to cost.
 func (l *Log) Plan(issueRepo string, issue int, kind, reworkOf string, hours float64, reasoning string) error {
