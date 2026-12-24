@@ -54,6 +54,9 @@ SQL and the hand-off, but no commands. With `migrations.auto: true` (the app app
 migrations when it starts) there's one line saying so and nothing to run. SQL over 3,000 characters
 isn't posted; the hand-off still is.
 
+**A repo added later.** When a repo joins an app's config while requests are open, each of them gets its
+copy of it before its next build, resume or revise.
+
 **Moving onto the latest base.** Before the checks (step 5, and when `retry` resumes a build), each
 changed repo's work is rebased onto the latest `upstream/<base>`, so a PR never carries, or
 re-proposes, what merged meanwhile; the thread says when it moved. If that conflicts, or a migration

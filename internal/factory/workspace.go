@@ -72,6 +72,35 @@ func (c *Coordinator) prepare(ctx context.Context, r *Request) error {
 	return nil
 }
 
+// addMissing adds the worktree of any repo the request doesn't have yet, on the request's branch. The
+// analyst's first step makes them all (prepare), but a repo can join the app's config after that. A
+// branch that already exists is checked out as it is, never reset. Worktrees already there aren't touched.
+func (c *Coordinator) addMissing(ctx context.Context, r *Request) error {
+	var missing []config.Repo
+	for _, repo := range r.App.Repos {
+		if _, err := os.Stat(c.repoDir(r, repo)); os.IsNotExist(err) {
+			missing = append(missing, repo)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	if err := c.prepare(ctx, r); err != nil {
+		return err
+	}
+	for _, repo := range missing {
+		dir := c.repoDir(r, repo)
+		args := []string{"checkout", "-q", "-b", r.Branch()}
+		if _, err := git(ctx, dir, "rev-parse", "-q", "--verify", "refs/heads/"+r.Branch()); err == nil {
+			args = []string{"checkout", "-q", r.Branch()}
+		}
+		if _, err := git(ctx, dir, args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // startBranch moves every worktree to the latest upstream/<base> of its repo on the request's branch.
 func (c *Coordinator) startBranch(ctx context.Context, r *Request) error {
 	for _, repo := range r.App.Repos {
