@@ -41,7 +41,7 @@ func (c *Coordinator) markClosed(r *Request) (running, ok bool) {
 		return false, false
 	}
 	r.Stage = "done"
-	r.Notes, r.taken = nil, nil
+	r.Notes, r.taken, r.wait = nil, nil, nil
 	kept := c.held[:0]
 	for _, j := range c.held {
 		if j.req == r {

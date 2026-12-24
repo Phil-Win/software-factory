@@ -49,8 +49,9 @@ const (
 "estimate_reasoning":{"type":"string","description":"When ready: the pieces and roughly how long each takes. Empty for questions."},
 "features":{"type":"array","description":"For split: two or more separate requests, each opened in its own thread once Phil approves. Empty otherwise.","items":{"type":"object","properties":{
   "title":{"type":"string","description":"A short title for this feature (under 70 characters)."},
-  "request":{"type":"string","description":"The request text the factory posts as a new request once Phil approves the split, written so it stands on its own: what he asked for this feature, in his terms, with any detail from the original request that applies to it."}},
-  "required":["title","request"]}}},
+  "request":{"type":"string","description":"The request text the factory posts as a new request once Phil approves the split, written so it stands on its own: what he asked for this feature, in his terms, with any detail from the original request that applies to it."},
+  "after":{"type":"array","items":{"type":"integer"},"description":"The numbers (from 1, in this list) of the earlier features that must be merged before this one is started. Empty if it can be built without them."}},
+  "required":["title","request","after"]}}},
 "required":["status","message","title","requirements_markdown","kind","rework_of","estimate_hours","estimate_reasoning","features"]}`
 
 	schemaBACheck = `{"type":"object","properties":{
@@ -94,8 +95,10 @@ type baOut struct {
 
 // splitFeature is one of the separate requests the business analyst split a request into.
 type splitFeature struct {
-	Title   string `json:"title"`
-	Request string `json:"request"`
+	Title   string   `json:"title"`
+	Request string   `json:"request"`
+	After   []int    `json:"after,omitempty"` // the features (from 1) that must merge before this one starts
+	Refs    []string `json:"refs,omitempty"`  // other requests that must (a plan's; the analyst doesn't set it)
 }
 
 type baCheckOut struct {

@@ -31,6 +31,8 @@ type Request struct {
 	running       bool     // one of them is running now
 	splitting     bool     // an approved split is opening its threads (guarded by Coordinator.mu)
 
+	wait *waitState // what it waits for before its next step; nil when it isn't waiting (guarded by Coordinator.mu)
+
 	merged map[string]bool // repos whose PR has merged, as of the current revise (job loop only)
 }
 

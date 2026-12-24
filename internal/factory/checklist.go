@@ -338,7 +338,7 @@ func (c *Coordinator) openFix(ctx context.Context, k runlog.Checklist, ts, what 
 		fail(fmt.Sprintf("posting it: %v", err))
 		return
 	}
-	nr, err := c.openRequest(ctx, app, k.Channel, nts, text, files, fmt.Sprintf("Fix for %s.", key))
+	nr, err := c.openRequest(ctx, app, k.Channel, nts, text, files, openOpts{from: fmt.Sprintf("Fix for %s.", key)})
 	if err != nil {
 		fail(err.Error())
 		return
