@@ -303,6 +303,49 @@ that the `factory:*` labels exist on each issue repo (it creates missing ones if
 machine user has Triage, which can apply labels but not create them, so on a new repo someone
 with write access runs it once or creates them), then exits.
 
+### Web addresses (`base_domain`)
+
+Optional. Set a bare domain at suite level to have the address of every new app or site agreed up
+front, and the routing handed to the admin after the merge:
+
+```yaml
+base_domain: example.com   # no scheme, path, spaces or leading dot; a malformed value stops the config loading
+```
+
+- **The address is `live_url`.** A repo with `live_url` already has an address and is never asked
+  about. There's no other per-repo address field. Once the admin has routed a new address, add
+  `live_url: https://<address>` to that repo; the hand-off reminds you.
+- **The question.** When an app has a repo without `live_url`, the business analyst is told the base
+  domain. Only when a request creates a new app or site, or gives such a repo its first address, it
+  suggests `<name>.example.com` for each web-facing repo (`<name>-api.example.com` for an API) and
+  asks who may open it: "only you, with Google sign-in" (the default) or "public". These go in its
+  usual questions (still at most 5), so `defaults` accepts both. Reply with another address to use
+  it as given. The confirmed address and access become a requirement, including that the app reads
+  its address from a named setting set per environment. An app whose repos all have `live_url` gets
+  none of this.
+- **The routing block.** With `ready`, the analyst returns a `routing` block: per address, the repo,
+  who may open it, the port, the health check path, the settings that need the address, whether it's
+  a static site, whether the app does Google sign-in, and the host IP if you gave one in the thread.
+  Unknown values stay empty. The final check fills in the port, health path and setting names from
+  the diff; the address, repo and access stay as you confirmed them. It's saved in the run log
+  (`routing`), so it survives a restart.
+- **The hand-off.** When the last of the request's PRs merges, the thread gets one
+  **Admin: route the address** message per address: a block to paste to the homelab admin with the
+  address, app port, health check path, who may open it, the settings that need the address,
+  whether to add it to the sign-in provider's authorized domains (yes only for Google sign-in when
+  the app itself uses it), and the host IP. Anything unknown reads "admin to fill in"; a static
+  site's port and health path read "n/a (static site)". Then a line to add `live_url` to the suite
+  config. It's posted once, never while a PR is still open.
+- **The factory never routes anything.** It doesn't create or change DNS, Cloudflare, tunnels, hosts
+  or sign-in provider settings; the hand-off only describes them.
+
+Without `base_domain` none of this happens: no question, the analyst's prompt and output are as
+before, and nothing is posted (a routing block returned anyway is ignored).
+
+For another suite: add `base_domain: <your domain>` at suite level, and `live_url` to each repo once
+its address is routed. An engine from before this ignores `base_domain`, so it only takes effect once
+the engine is updated.
+
 ## Operating
 
 | Task | Command (on the host) |
@@ -322,6 +365,7 @@ Starts, stops and errors also go to `#factory-log`.
 | `requests` | Request: title, kind (feature / fix / rework / chore, set by the business analyst), the up-front estimate (locked at approval), when it was opened, approved, first PR'd and merged |
 | `events` | Time someone acted on a request (actor `owner`: request, answer, approve, changes, note, review, retry, check_works, check_wrong) and what the factory did (actor `factory`: each `stage:<stage>` change, `usage-limit` when a run of the request hit the Claude usage limit, `resume` when its job ran again). Kind and time only, never message text. Factory events never count as owner touches or retries |
 | `checklists` | Request: the steps for checking it live, its thread, and where that stands (`pending`, `works`, `wrong`, `fixing` with the fix's issue). Unlike the rest, these rows are updated |
+| `routing` | Request that agreed web addresses (with `base_domain` set): the routing block as JSON and when its hand-off was posted, so it's posted once. Updated by the final check |
 | `estimates` | Request: the business analyst's post-build estimate, made with the diff in view |
 | `checks` | Check round |
 | `prs`, `sessions` | Bookkeeping |

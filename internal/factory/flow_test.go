@@ -172,7 +172,9 @@ func TestRequestToMerge(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	c := New(ctx, cfg, fs, rl, run, map[string]string{RoleBA: "ba", RoleEngineer: "eng", RoleTester: "test"}, "rules")
-	go c.Run(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); c.Run(ctx) }()
+	defer func() { cancel(); <-done }() // stop it before the temp dirs go
 
 	c.NewRequest("C1", "U2", "99.1", "not the owner") // ignored
 	c.NewRequest("C1", "U1", "100.1", "Add an export")
@@ -248,7 +250,7 @@ func TestRequestToMerge(t *testing.T) {
 	}
 
 	errs := 0
-	for _, p := range fs.posts {
+	for _, p := range fs.snapshot() {
 		if strings.HasPrefix(p.Text, "ERR") {
 			errs++
 		}
@@ -370,7 +372,24 @@ esac
 	return e
 }
 
-func (e *flowEnv) start() { go e.c.Run(e.ctx) }
+// start runs the coordinator until the test ends. The cleanup stops it and waits for its current job
+// to finish, so nothing still writes into the test's temp dirs when they're removed (that made
+// TempDir cleanup fail now and then).
+func (e *flowEnv) start() {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.c.Run(e.ctx)
+	}()
+	e.t.Cleanup(func() {
+		e.cancel()
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			e.t.Log("coordinator still running 30s after the test ended")
+		}
+	})
+}
 
 func (e *flowEnv) snapshotCalls() []runCall {
 	e.mu.Lock()
