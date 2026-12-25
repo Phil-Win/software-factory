@@ -158,6 +158,7 @@ func TestRequestToMerge(t *testing.T) {
 				Commands: []TestCommand{{Repo: "app1", Command: "test -f feature.txt"}}}), nil
 		case schemaEngineer:
 			if strings.Contains(o.Prompt, "Now build it") {
+				writeNothingToDo(o)
 				os.WriteFile(filepath.Join(o.Dir, "app1", "feature.txt"), []byte("done\n"), 0o644)
 			}
 			return result(RoleEngineer, engOut{Status: "ready", Summary: "did it"}), nil
@@ -766,6 +767,7 @@ func TestUsageLimitPausesAndResumes(t *testing.T) {
 				limitHit = true
 				return limitRun("Claude AI usage limit reached|" + strconv.FormatInt(limitAt.Unix(), 10))
 			}
+			writeNothingToDo(o)
 			os.WriteFile(filepath.Join(o.Dir, "app1", "feature.txt"), []byte("done\n"), 0o644)
 			return result(RoleEngineer, engOut{Status: "ready", Summary: "did it"}), nil
 		case schemaBACheck:
@@ -956,6 +958,7 @@ func TestUsageLimitRehitExtendsPause(t *testing.T) {
 			case 2:
 				return limitRun("You've hit your limit · resets 3pm (America/New_York)")
 			}
+			writeNothingToDo(o)
 			os.WriteFile(filepath.Join(o.Dir, "app1", "feature.txt"), []byte("done\n"), 0o644)
 			return result(RoleEngineer, engOut{Status: "ready", Summary: "did it"}), nil
 		case schemaBACheck:
@@ -1049,6 +1052,7 @@ func TestMergedMessageHours(t *testing.T) {
 					return result(RoleTester, testerOut{Status: "ready", Summary: "1 test", Commands: []TestCommand{{Repo: "app1", Command: "test -f feature.txt"}}}), nil
 				case schemaEngineer:
 					if strings.Contains(o.Prompt, "Now build it") {
+						writeNothingToDo(o)
 						os.WriteFile(filepath.Join(o.Dir, "app1", "feature.txt"), []byte("done\n"), 0o644)
 					}
 					return result(RoleEngineer, engOut{Status: "ready", Summary: "did it"}), nil
@@ -1111,5 +1115,36 @@ func TestMergedMessageHours(t *testing.T) {
 				t.Errorf("R15: message hours differ from delivered_hours %v: %s", lr.DeliveredHours, got)
 			}
 		})
+	}
+}
+
+// writeNothingToDo is what a fake engineer's build writes for the after-merging check: "Nothing to do." for
+// every repo in its working directory, in the change folder the prompt names (or the one on disk).
+func writeNothingToDo(o claude.Opts) {
+	rel := changesDirRe.FindString(o.Prompt)
+	if rel == "" {
+		found, _ := filepath.Glob(filepath.Join(o.Dir, "*", "docs", "changes", "*"))
+		if len(found) == 0 {
+			return
+		}
+		rel = filepath.Join("docs", "changes", filepath.Base(found[0]))
+	}
+	ents, _ := os.ReadDir(o.Dir)
+	var text strings.Builder
+	primary := ""
+	for _, e := range ents {
+		if !e.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(o.Dir, e.Name(), ".git")); err != nil {
+			continue
+		}
+		text.WriteString("## " + e.Name() + "\nNothing to do.\n\n")
+		if _, err := os.Stat(filepath.Join(o.Dir, e.Name(), rel)); err == nil {
+			primary = e.Name()
+		}
+	}
+	if primary != "" {
+		os.WriteFile(filepath.Join(o.Dir, primary, rel, AfterMergingFile), []byte(text.String()), 0o644)
 	}
 }

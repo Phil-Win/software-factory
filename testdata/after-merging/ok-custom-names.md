@@ -1,0 +1,2 @@
+- [Lead] [Required] Approve the rollout plan so the change can start. Check: The plan is marked approved.
+- [Ops] [Optional] Rotate the shared key so old copies stop working. Check: Can't be checked.

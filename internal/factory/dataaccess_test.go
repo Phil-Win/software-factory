@@ -163,6 +163,7 @@ func TestFlowDataAccess(t *testing.T) {
 				Commands: []TestCommand{{Repo: "app1", Command: "test -f feature.txt"}}}), nil
 		case schemaEngineer:
 			if strings.Contains(o.Prompt, "Now build it") {
+				writeNothingToDo(o)
 				os.WriteFile(filepath.Join(o.Dir, "app1", "feature.txt"), []byte("done\n"), 0o644)
 				return result(RoleEngineer, engOut{Status: "ready", Summary: "built"}), nil
 			}

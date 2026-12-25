@@ -1,0 +1,15 @@
+# Made-up sample settings for the digest tests.
+---
+suite: demo
+owners: [U0001, U0002]   # inline comments count as text
+
+log_channel: {id: C0001}
+apps:
+  # a comment line is dropped
+  - key: shop
+    name: Shop
+
+    enabled: true
+data_access:
+  files: [missing-one.txt, missing-two.txt]
+rules_file: sample.rules.md

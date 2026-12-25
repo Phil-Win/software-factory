@@ -189,6 +189,23 @@ Any other failure blocks as before.
 
 Work products go in the PR: `docs/changes/<date>-<slug>/requirements.md`, `spec.md`, `tests.md`.
 
+## After merging
+
+Every request's change folder holds `after-merging.md`: one `## <repo folder>` part per changed repo, each either
+`Nothing to do.` or one step per line, `- [<who>] [Required|Optional] <what, and why>. Check: <how, or "Can't be
+checked">`. `<who>` is one of the suite's `step_owners` (default `Owner` and `Admin`). The coordinator checks the file
+with the other checks: a missing or malformed file fails the round and goes back to the engineer, so no PR is opened
+or updated without it. Each PR description then carries a `Thread:` line with the request thread, the marker
+`<!-- factory:after-merging v1 -->` and the repo's part as `## After merging`; updating a PR rewrites its description.
+Tools reading merged PRs can parse the section with the same rule (shared samples in `testdata/after-merging/`).
+
+## Engine report
+
+On start the factory writes `<data_dir>/state/engine.json`: its build commit, process id, start time and one digest
+per top-level config setting, plus `rules_file.content` (the rule is in `internal/config/digest.go`, samples in
+`testdata/digest/`). No values, paths or tokens. `factory info -config <file>` prints the same for any config file,
+for comparing an installed config with another copy by hand.
+
 ## Install or update
 
 From a checkout of this repo, on a machine that can SSH to the host (with sudo):

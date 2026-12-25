@@ -1,0 +1,162 @@
+package factory
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// R16, R16a, R17, R18: the shared "After merging" rule on the shared sample sections in testdata/after-merging
+// (the command center keeps identical copies and cases.json says what each must give). Made-up names only.
+
+const amDir = "../../testdata/after-merging"
+
+type amCase struct {
+	Nothing bool `json:"nothing"`
+	Error   bool `json:"error"`
+	Steps   []struct {
+		Who   string `json:"who"`
+		Need  string `json:"need"`
+		What  string `json:"what"`
+		Check string `json:"check"`
+	} `json:"steps"`
+}
+
+func amLines(t *testing.T, name string) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(amDir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+}
+
+func TestAfterMergingSharedSamples(t *testing.T) {
+	var cases map[string]amCase
+	b, err := os.ReadFile(filepath.Join(amDir, "cases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &cases); err != nil {
+		t.Fatal(err)
+	}
+	files, _ := filepath.Glob(filepath.Join(amDir, "*.md"))
+	var names []string
+	for _, f := range files {
+		names = append(names, filepath.Base(f))
+	}
+	var listed []string
+	for n := range cases {
+		listed = append(listed, n)
+	}
+	sort.Strings(names)
+	sort.Strings(listed)
+	if !reflect.DeepEqual(names, listed) {
+		t.Fatalf("cases.json lists %v, files are %v", listed, names)
+	}
+	for name, want := range cases {
+		t.Run(name, func(t *testing.T) {
+			steps, nothing, err := ParseSection(amLines(t, name))
+			if want.Error {
+				if err == nil || len(steps) != 0 {
+					t.Fatalf("want an error, got steps=%v nothing=%v err=%v", steps, nothing, err)
+				}
+				return
+			}
+			if err != nil || nothing != want.Nothing || len(steps) != len(want.Steps) {
+				t.Fatalf("steps=%v nothing=%v err=%v, want %+v", steps, nothing, err, want)
+			}
+			for i, s := range steps {
+				w := want.Steps[i]
+				if s.Who != w.Who || s.Need != w.Need || s.What != w.What || s.Check != w.Check {
+					t.Errorf("step %d = %+v, want %+v", i, s, w)
+				}
+			}
+		})
+	}
+}
+
+func TestParseSectionLimits(t *testing.T) {
+	step := "- [Owner] [Optional] Do a thing so it works. Check: Look."
+	var twenty, twentyOne []string
+	for i := 0; i < 21; i++ {
+		if i < 20 {
+			twenty = append(twenty, step)
+		}
+		twentyOne = append(twentyOne, step)
+	}
+	if s, _, err := ParseSection(twenty); err != nil || len(s) != 20 {
+		t.Fatalf("20 steps: %d %v", len(s), err)
+	}
+	if _, _, err := ParseSection(twentyOne); err == nil {
+		t.Fatal("21 steps should be refused")
+	}
+	for _, c := range []string{"Can't be checked", "can't be checked.", "Can’t be checked"} {
+		s, _, err := ParseSection([]string{"- [Admin] [Optional] Add the address so deploys work. Check: " + c})
+		if err != nil || len(s) != 1 || s[0].Check != "" {
+			t.Errorf("%q: %+v %v", c, s, err)
+		}
+	}
+}
+
+const twoRepos = "# After merging\n\n## api\nNothing to do.\n\n## web\n- [Owner] [Required] Apply the file by hand so it works. Check: The page shows it.\n"
+
+func TestParseAfterMergingFileSplitsPerRepo(t *testing.T) {
+	parts, err := ParseAfterMergingFile(twoRepos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parts) != 2 || strings.TrimSpace(strings.Join(parts["api"], "\n")) != "Nothing to do." || !strings.Contains(strings.Join(parts["web"], "\n"), "[Owner] [Required]") {
+		t.Fatalf("parts: %#v", parts)
+	}
+}
+
+func TestCheckAfterMerging(t *testing.T) {
+	defaults := []string{"Owner", "Admin"}
+	for _, tc := range []struct {
+		name, text string
+		repos      []string
+		owners     []string
+		want       string // substring of the one problem, "" for none
+	}{
+		{"both parts fine, default names", twoRepos, []string{"api", "web"}, defaults, ""},
+		{"no step_owners set uses the defaults", twoRepos, []string{"web"}, nil, ""},
+		{"custom names accepted", "## web\n" + strings.Join(amLines(t, "ok-custom-names.md"), "\n") + "\n", []string{"web"}, []string{"Lead", "Ops"}, ""},
+		{"unknown name lists the accepted ones", "## web\n" + strings.Join(amLines(t, "ok-custom-names.md"), "\n") + "\n", []string{"web"}, defaults, "Owner"},
+		{"a changed repo with no part", twoRepos, []string{"api", "web", "docs"}, defaults, "docs"},
+		{"a part for an unchanged repo is ignored", twoRepos + "\n## other\nnot valid at all\n", []string{"api", "web"}, defaults, ""},
+		{"a part that doesn't parse", "## web\n- [Owner] Do it. Check: x\n", []string{"web"}, defaults, "web"},
+		{"file missing", "", []string{"web"}, defaults, "after-merging"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := CheckAfterMerging(tc.text, tc.repos, tc.owners)
+			if tc.want == "" && len(got) != 0 {
+				t.Fatalf("want no problems, got %v", got)
+			}
+			if tc.want != "" && !strings.Contains(strings.Join(got, "\n"), tc.want) {
+				t.Fatalf("want a problem naming %q, got %v", tc.want, got)
+			}
+		})
+	}
+}
+
+func TestCheckAfterMergingRefusesMoreThanTwentySteps(t *testing.T) {
+	step := "- [Owner] [Optional] Do a thing so it works. Check: Look.\n"
+	if got := CheckAfterMerging("## web\n"+strings.Repeat(step, 21), []string{"web"}, nil); len(got) == 0 {
+		t.Fatal("21 steps should be a problem")
+	}
+}
+
+func TestRenderSection(t *testing.T) {
+	got := RenderSection([]string{"", "- [Owner] [Required] Do it so it works. Check: Look.", ""})
+	if !strings.HasPrefix(got, "## After merging\n\n") || !strings.Contains(got, "- [Owner] [Required] Do it so it works. Check: Look.") {
+		t.Fatalf("section:\n%q", got)
+	}
+	if AfterMergingMarker != "<!-- factory:after-merging v1 -->" || AfterMergingFile != "after-merging.md" {
+		t.Fatalf("constants: %q %q", AfterMergingMarker, AfterMergingFile)
+	}
+}

@@ -1,0 +1,2 @@
+- [Owner] [Required] Apply the new settings file on the host so the feature turns on. Check: The status page shows version 2.
+- [Admin] [Optional] Add a version address for the app so its deploys can be checked. Check: Can't be checked

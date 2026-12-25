@@ -3,6 +3,7 @@
 //	factory -config /etc/software-factory/<suite>.yaml -roles roles
 //	factory export -config /etc/software-factory/<suite>.yaml -out <dir>   (the ledger; see export.go)
 //	factory desk -config /etc/data-desk/<suite>.yaml -roles roles          (the data desk; see desk.go)
+//	factory info -config <file>    (the build commit and a digest per setting, as in <data_dir>/state/engine.json)
 //
 // The suite config (and its rules file) is private to each suite and lives on the host, not in
 // this repo; suites/example.yaml shows the format.
@@ -13,6 +14,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -36,6 +38,12 @@ func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	if len(os.Args) > 1 && os.Args[1] == "export" {
 		if err := runExport(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "info" {
+		if err := runInfo(os.Args[2:]); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -136,6 +144,9 @@ func run(cfgPath, rolesDir string, checkOnly bool) error {
 	if checkOnly {
 		return nil
 	}
+	if err := factory.WriteEngineInfo(cfg.DataDir, version, cfgPath); err != nil {
+		log.Printf("engine info: %v", err) // only the report is missing; the factory still runs
+	}
 
 	rl, err := runlog.Open(cfg.DataDir, cfg.Suite)
 	if err != nil {
@@ -160,4 +171,27 @@ func run(cfgPath, rolesDir string, checkOnly bool) error {
 		return nil
 	}
 	return err
+}
+
+// runInfo prints what the engine reports about itself for a config file: its build commit and a
+// digest per setting (no values). It starts nothing and doesn't validate the config.
+func runInfo(args []string) error {
+	fs := flag.NewFlagSet("info", flag.ContinueOnError)
+	cfgPath := fs.String("config", "", "suite config, e.g. /etc/software-factory/<suite>.yaml")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *cfgPath == "" {
+		return fmt.Errorf("-config is required")
+	}
+	info, err := factory.ReadEngineInfo(version, *cfgPath)
+	if err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(info, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(b))
+	return nil
 }

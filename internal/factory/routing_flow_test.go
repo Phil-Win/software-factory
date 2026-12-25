@@ -50,6 +50,7 @@ func (rr *routeRunner) run(o claude.Opts) (*claude.Result, error) {
 		return result(RoleTester, testerOut{Status: "ready", Summary: "1 test", Commands: []TestCommand{{Repo: "app1", Command: "test -f feature.txt"}}}), nil
 	case schemaEngineer:
 		if strings.Contains(o.Prompt, "Now build it") {
+			writeNothingToDo(o)
 			for _, r := range rr.repos {
 				os.WriteFile(filepath.Join(o.Dir, r, "feature.txt"), []byte("done\n"), 0o644)
 			}

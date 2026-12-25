@@ -277,3 +277,9 @@ func DirDocs(ctx context.Context, repo, dir string) ([]DocFile, error) {
 	sort.Slice(docs, func(i, j int) bool { return docs[i].Name < docs[j].Name })
 	return docs, nil
 }
+
+// EditPRBody replaces a PR's description.
+func EditPRBody(ctx context.Context, url, body string) error {
+	_, err := run(ctx, body, "pr", "edit", url, "--body-file", "-")
+	return err
+}

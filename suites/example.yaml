@@ -29,6 +29,9 @@ models: {}                  # role -> model (business-analyst, engineer, e2e-tes
 #   allowed_tools: [mcp__shop]
 #   roles: [business-analyst, engineer, tester]
 # An app can have its own data_access block (same fields), which replaces this one for its requests.
+# Optional: who may be named in a PR's "After merging" steps (- [<who>] [Required|Optional] ...).
+# Unset: Owner and Admin. See docs/running.md, "After merging".
+# step_owners: [Owner, Admin]
 
 apps:
   - key: shop

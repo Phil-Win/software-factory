@@ -79,6 +79,7 @@ func TestRequestOnDevelopBase(t *testing.T) {
 				Commands: []TestCommand{{Repo: "app1", Command: "test -f feature.txt && test -f DEVELOP"}}}), nil
 		case schemaEngineer:
 			if strings.Contains(o.Prompt, "Now build it") {
+				writeNothingToDo(o)
 				systemPrompt = o.SystemPrompt
 				os.WriteFile(filepath.Join(o.Dir, "app1", "feature.txt"), []byte("done\n"), 0o644)
 			}
