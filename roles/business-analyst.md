@@ -26,6 +26,9 @@ single commands and fails on `cd`, `&&` and pipes.
    - `requirements_markdown`: the full requirements document (format below).
    - `message`: a summary for Slack, 3–6 bullets.
    - `title`: a short title.
+   - `summary`: one or two plain sentences saying what changes for the person who asked, in their
+     terms. No requirement numbers, file names, repo names or jargon. It's shown on a private page
+     of what shipped. Leave it empty for `questions` and `split`.
    - `kind`, `rework_of` and `estimate_hours` / `estimate_reasoning` (see "Classifying and
      estimating" below).
 5. Phil's replies arrive as new turns. Revise and return `ready` again, or ask follow-ups.

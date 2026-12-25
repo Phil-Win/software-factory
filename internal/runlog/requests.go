@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS requests (
   first_pr_at TEXT,
   merged_at TEXT,
   outcome TEXT NOT NULL DEFAULT 'open',
+  summary TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (issue_repo, issue)
 );
 CREATE TABLE IF NOT EXISTS events (
@@ -59,6 +60,23 @@ func (l *Log) RequestTitle(issueRepo string, issue int) string {
 	var t sql.NullString
 	_ = l.db.QueryRow(`SELECT title FROM requests WHERE issue_repo=? AND issue=?`, issueRepo, issue).Scan(&t)
 	return t.String
+}
+
+// SetSummary saves the business analyst's one-line summary of a request (what changes for the
+// person who asked). An empty summary never clears a saved one.
+func (l *Log) SetSummary(issueRepo string, issue int, summary string) error {
+	if summary == "" {
+		return nil
+	}
+	_, err := l.db.Exec(`UPDATE requests SET summary=? WHERE issue_repo=? AND issue=?`, summary, issueRepo, issue)
+	return err
+}
+
+// Summary returns a request's summary, or "".
+func (l *Log) Summary(issueRepo string, issue int) string {
+	var s sql.NullString
+	_ = l.db.QueryRow(`SELECT summary FROM requests WHERE issue_repo=? AND issue=?`, issueRepo, issue).Scan(&s)
+	return s.String
 }
 
 // RequestOutcome returns a request's outcome, or "" when there's no such request.
