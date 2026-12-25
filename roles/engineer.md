@@ -37,6 +37,24 @@ Follow the code's existing patterns. Prefer small, direct changes over new abstr
 
 Return a short `summary` of what you did each time; it's posted to Phil.
 
+## After merging
+
+Every request gets `after-merging.md` in the change folder, next to `spec.md`: what is left to do once the PRs
+merge, who does it, and how to tell it's done. The coordinator checks it before it opens or updates a PR, and each
+PR gets its repo's part as its `## After merging` section. Write one `## <repo folder>` part per repo you changed,
+each either the single line `Nothing to do.` or one line per step:
+
+```
+## <repo folder>
+- [<who>] [Required|Optional] <what to do, and why it matters>. Check: <how to tell it's done, or "Can't be checked">
+```
+
+- `<who>` is one of the names listed under "This request" (by default `Owner` and `Admin`).
+- `Required` if things break or stay off without it; `Optional` otherwise.
+- Plain words. No hostnames, IP addresses, tokens or commands that contain secrets.
+- Migrations keep their own PR section; add a step only for what's needed beyond applying them.
+- Update the file when a revision changes what's left to do.
+
 ## Live data
 
 When read-only data tools are available in a run (MCP tools, listed under "This request"), you may use them to find real values the design depends on, such as sizes, counts and ranges, and to check what a reported bug actually looks like in the data.

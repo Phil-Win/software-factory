@@ -41,6 +41,20 @@ type Config struct {
 	BaseDomain string `yaml:"base_domain"`
 	// DataAccess, optional: read-only MCP servers some roles get (e.g. GET-only views of the apps).
 	DataAccess *DataAccess `yaml:"data_access"`
+	// StepOwners, optional: the names a PR's "After merging" steps may give as who does them.
+	// Unset: Owner and Admin.
+	StepOwners []string `yaml:"step_owners"`
+}
+
+// DefaultStepOwners are the step owner names of a suite that sets none.
+var DefaultStepOwners = []string{"Owner", "Admin"}
+
+// StepOwnerNames returns the names an "After merging" step may name: step_owners, or the defaults.
+func (c *Config) StepOwnerNames() []string {
+	if c == nil || len(c.StepOwners) == 0 {
+		return append([]string{}, DefaultStepOwners...)
+	}
+	return append([]string{}, c.StepOwners...)
 }
 
 // DataAccess gives some roles read-only MCP servers. Without it, no role gets any.
@@ -291,6 +305,18 @@ func (c *Config) validate() error {
 				errs = append(errs, fmt.Sprintf("app %q: repo needs name, upstream and fork", a.Key))
 			}
 		}
+	}
+	ownerSeen := map[string]bool{}
+	for _, n := range c.StepOwners {
+		switch {
+		case strings.TrimSpace(n) == "":
+			errs = append(errs, "step_owners: names must not be empty")
+		case strings.ContainsAny(n, "[]\n\r"):
+			errs = append(errs, fmt.Sprintf("step_owners: %q must not contain brackets or line breaks", n))
+		case ownerSeen[strings.ToLower(strings.TrimSpace(n))]:
+			errs = append(errs, fmt.Sprintf("step_owners: %q is listed twice", n))
+		}
+		ownerSeen[strings.ToLower(strings.TrimSpace(n))] = true
 	}
 	if c.DataAccess != nil {
 		errs = append(errs, c.DataAccess.validate()...)

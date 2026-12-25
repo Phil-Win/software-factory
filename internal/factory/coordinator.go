@@ -632,6 +632,9 @@ func (c *Coordinator) system(role string, r *Request) string {
 		}
 		fmt.Fprintf(&b, "\nRead-only data tools are available in this run: %s (see \"Live data\" in your role).\n", strings.Join(servers, ", "))
 	}
+	if role == RoleEngineer {
+		fmt.Fprintf(&b, "\nNames for <who> in %s: %s.\n", AfterMergingFile, strings.Join(c.cfg.StepOwnerNames(), ", "))
+	}
 	switch {
 	case role == RoleBA:
 		b.WriteString(routingPrompt(c.cfg, r.App))
@@ -904,7 +907,8 @@ func (c *Coordinator) stepBuild(ctx context.Context, r *Request) error {
 	if err := c.invoke(ctx, r, RoleEngineer, "build", fmt.Sprintf(
 		"Now build it, following %s/spec.md, until the acceptance tests (%s/tests.md) and every repo's checks pass. "+
 			"Don't commit or push; the coordinator does that. Don't edit the acceptance tests to make them pass unless they're wrong, "+
-			"and say so if you do.%s", rel, rel, c.notes(r)), schemaEngineer, &eng); err != nil {
+			"and say so if you do. Also write %s/%s: what's left to do after merging, one \"## <repo>\" part per changed repo, "+
+			"in the format of your role's \"After merging\" section.%s", rel, rel, rel, AfterMergingFile, c.notes(r)), schemaEngineer, &eng); err != nil {
 		return err
 	}
 	if eng.Status == "blocked" {
@@ -1082,8 +1086,9 @@ func (c *Coordinator) stepRevise(ctx context.Context, r *Request, feedback strin
 	}
 	c.restoreDeps(ctx, r)
 	var eng engOut
+	_, amRel := c.afterMergingPath(r)
 	if err := c.invoke(ctx, r, RoleEngineer, "revise", "Phil's feedback on the PR(s):\n\n"+feedback+
-		"\n\nMake the changes. Don't commit or push."+mergedNote(r)+c.notes(r), schemaEngineer, &eng); err != nil {
+		"\n\nMake the changes. Don't commit or push. If what's left to do after merging changed, update "+amRel+"."+mergedNote(r)+c.notes(r), schemaEngineer, &eng); err != nil {
 		return err
 	}
 	if eng.Status == "blocked" {
@@ -1184,7 +1189,52 @@ func (c *Coordinator) checks(ctx context.Context, r *Request) (bool, string) {
 			}
 		}
 	}
+	fails = append(fails, c.checkAfterMerging(ctx, r)...)
 	return len(fails) == 0, strings.Join(fails, "\n\n")
+}
+
+// afterMergingPath is the request's after-merging.md, and its path as the roles see it.
+func (c *Coordinator) afterMergingPath(r *Request) (abs, rel string) {
+	rel = filepath.Join(r.App.Repos[0].Name, r.ChangesDir(), AfterMergingFile)
+	return filepath.Join(c.repoDir(r, r.App.Repos[0]), r.ChangesDir(), AfterMergingFile), rel
+}
+
+// checkAfterMerging checks after-merging.md against the repos that changed and haven't merged.
+func (c *Coordinator) checkAfterMerging(ctx context.Context, r *Request) []string {
+	var repos []string
+	for _, repo := range r.App.Repos {
+		if !r.merged[repo.Name] && changed(ctx, c.repoDir(r, repo), repo.BaseBranch()) {
+			repos = append(repos, repo.Name)
+		}
+	}
+	if len(repos) == 0 {
+		return nil
+	}
+	abs, rel := c.afterMergingPath(r)
+	text, _ := os.ReadFile(abs)
+	var fails []string
+	for _, p := range CheckAfterMerging(string(text), repos, c.cfg.StepOwnerNames()) {
+		fails = append(fails, fmt.Sprintf("[after-merging] %s: %s", rel, p))
+	}
+	return fails
+}
+
+// afterMergingSection is the repo's "After merging" section from after-merging.md ("" when it has none).
+func (c *Coordinator) afterMergingSection(r *Request, repo config.Repo) string {
+	abs, _ := c.afterMergingPath(r)
+	text, err := os.ReadFile(abs)
+	if err != nil {
+		return ""
+	}
+	parts, err := ParseAfterMergingFile(string(text))
+	if err != nil {
+		return ""
+	}
+	part, ok := parts[repo.Name]
+	if !ok {
+		return ""
+	}
+	return RenderSection(part)
 }
 
 func (c *Coordinator) ship(ctx context.Context, r *Request, commitMsg string, check baCheckOut) error {
@@ -1216,8 +1266,16 @@ func (c *Coordinator) ship(ctx context.Context, r *Request, commitMsg string, ch
 		}
 		url := c.prFor(r, repo)
 		repoMigs := c.branchMigrations(ctx, r, repo, url)
+		if url != "" {
+			// An update: the description follows the latest after-merging.md.
+			if err := gh.EditPRBody(ctx, url, c.prBody(ctx, r, repo, check, repoMigs)); err != nil {
+				log.Printf("%s: updating the PR description of %s: %v", r.Key(), url, err)
+				c.say(ctx, r, "", fmt.Sprintf("I couldn't update the description of <%s|the %s PR>, so its After merging section may be out of date: %s",
+					url, repo.Name, slackbot.Trim(err.Error())))
+			}
+		}
 		if url == "" {
-			body := c.prBody(r, repo, check, repoMigs)
+			body := c.prBody(ctx, r, repo, check, repoMigs)
 			var err error
 			url, err = gh.CreatePR(ctx, repo.Upstream, repo.BaseBranch(), strings.SplitN(repo.Fork, "/", 2)[0], r.Branch(), r.Title, body)
 			if err != nil {
@@ -1291,7 +1349,7 @@ func (c *Coordinator) prFor(r *Request, repo config.Repo) string {
 	return ""
 }
 
-func (c *Coordinator) prBody(r *Request, repo config.Repo, check baCheckOut, migs []migration) string {
+func (c *Coordinator) prBody(ctx context.Context, r *Request, repo config.Repo, check baCheckOut, migs []migration) string {
 	migs2 := "No migrations."
 	if len(migs) > 0 {
 		var b strings.Builder
@@ -1301,15 +1359,26 @@ func (c *Coordinator) prBody(r *Request, repo config.Repo, check baCheckOut, mig
 		}
 		migs2 = strings.TrimSpace(b.String())
 	}
+	thread := c.slack.Permalink(ctx, r.Channel, r.ThreadTS)
+	if thread == "" {
+		thread = "not available"
+	}
+	section := c.afterMergingSection(r, repo)
+	if section == "" { // only when the check was skipped (nothing left unmerged); never opened like this otherwise
+		section = "## After merging\n\nNot stated."
+	}
 	return fmt.Sprintf("Built by the software factory for %s.\n\n"+
 		"- Requirements, spec and acceptance tests: `%s/` in %s\n"+
 		"- Business analyst's check: %s\n"+
 		"- Estimate by hand: %.1f h (%s)\n\n"+
 		"Checks run on the factory host: %s, plus the acceptance tests.\n\n"+
 		"%s\n\n"+
+		"Thread: %s\n\n"+
+		"%s\n%s\n\n"+
+		"---\n"+
 		"🤖 Generated with [Claude Code](https://claude.com/claude-code)",
 		r.IssueURL, r.ChangesDir(), r.App.Repos[0].Upstream, check.Notes, check.EstimateHours, check.Reasoning,
-		strings.Join(repo.Checks, "; "), migs2)
+		strings.Join(repo.Checks, "; "), migs2, thread, AfterMergingMarker, section)
 }
 
 func (c *Coordinator) blocked(ctx context.Context, r *Request, role, why string) error {

@@ -50,6 +50,7 @@ func shipFlow(t *testing.T, withMigration bool) *flowEnv {
 				Commands: []TestCommand{{Repo: "app1", Command: "test -f feature.txt"}}}), nil
 		case schemaEngineer:
 			if strings.Contains(o.Prompt, "Now build it") {
+				writeNothingToDo(o)
 				os.WriteFile(filepath.Join(o.Dir, "app1", "feature.txt"), []byte("done\n"), 0o644)
 				if withMigration {
 					os.MkdirAll(filepath.Join(o.Dir, "app1", "migrations"), 0o755)
@@ -252,15 +253,15 @@ func TestPRBodyMigrations(t *testing.T) {
 	repo := config.Repo{Name: "core", Upstream: "o/core", Checks: []string{"go test ./..."},
 		Migrations: &config.Migrations{Dir: "migrations", Target: "prod", Apply: "apply {sql}\nrelease {number}"}}
 	r := &Request{App: &config.App{Repos: []config.Repo{repo}}, IssueURL: "https://github.com/o/core/issues/1", Slug: "x", Date: "2026-12-22"}
-	c := &Coordinator{}
-	body := c.prBody(r, repo, baCheckOut{Notes: "ok"}, []migration{{Repo: repo, File: "migrations/0009_a.sql", Number: "0009", SQL: "CREATE a;"}})
+	c := &Coordinator{cfg: &config.Config{DataDir: t.TempDir()}, slack: &fakeSlack{}}
+	body := c.prBody(context.Background(), r, repo, baCheckOut{Notes: "ok"}, []migration{{Repo: repo, File: "migrations/0009_a.sql", Number: "0009", SQL: "CREATE a;"}})
 	for _, want := range []string{"## Migrations to apply after merging", "**Migration 0009 to apply after you merge** the core PR: `migrations/0009_a.sql`.",
 		"**Run it yourself:**\n\n```\napply CREATE a;\nrelease 0009\n```", "**Or hand it to the homelab admin** (Claude on agent1):"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("PR body lacks %q:\n%s", want, body)
 		}
 	}
-	if body2 := c.prBody(r, repo, baCheckOut{Notes: "ok"}, nil); !strings.Contains(body2, "No migrations.") {
+	if body2 := c.prBody(context.Background(), r, repo, baCheckOut{Notes: "ok"}, nil); !strings.Contains(body2, "No migrations.") {
 		t.Errorf("no migrations: %s", body2)
 	}
 }

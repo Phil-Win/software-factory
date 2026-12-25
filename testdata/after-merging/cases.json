@@ -1,0 +1,13 @@
+{
+  "ok-nothing.md": {"nothing": true, "steps": []},
+  "ok-two-steps.md": {"nothing": false, "steps": [
+    {"who": "Owner", "need": "Required", "what": "Apply the new settings file on the host so the feature turns on.", "check": "The status page shows version 2."},
+    {"who": "Admin", "need": "Optional", "what": "Add a version address for the app so its deploys can be checked.", "check": ""}]},
+  "ok-custom-names.md": {"nothing": false, "steps": [
+    {"who": "Lead", "need": "Required", "what": "Approve the rollout plan so the change can start.", "check": "The plan is marked approved."},
+    {"who": "Ops", "need": "Optional", "what": "Rotate the shared key so old copies stop working.", "check": ""}]},
+  "bad-no-check.md": {"error": true},
+  "bad-need-word.md": {"error": true},
+  "bad-extra-text.md": {"error": true},
+  "bad-empty.md": {"error": true}
+}

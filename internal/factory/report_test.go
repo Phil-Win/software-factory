@@ -43,6 +43,7 @@ func TestStatusReport(t *testing.T) {
 			return result(RoleTester, testerOut{Status: "ready", Summary: "t", Commands: []TestCommand{{Repo: "app1", Command: "test -f feature.txt"}}}), nil
 		case schemaEngineer:
 			if strings.Contains(o.Prompt, "Now build it") {
+				writeNothingToDo(o)
 				os.WriteFile(filepath.Join(o.Dir, "app1", "feature.txt"), []byte("x\n"), 0o644)
 			}
 			return result(RoleEngineer, engOut{Status: "ready", Summary: "ok"}), nil

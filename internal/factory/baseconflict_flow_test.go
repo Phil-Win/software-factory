@@ -34,6 +34,7 @@ func conflictFlow(t *testing.T, resolve func(dir string)) *flowEnv {
 			dir := filepath.Join(o.Dir, "app1")
 			switch {
 			case strings.Contains(o.Prompt, "Now build it"):
+				writeNothingToDo(o)
 				os.WriteFile(filepath.Join(dir, "feature.txt"), []byte("done\n"), 0o644)
 				os.WriteFile(filepath.Join(dir, "README"), []byte("app1\nwidgets\n"), 0o644)
 				os.MkdirAll(filepath.Join(dir, "migrations"), 0o755)
