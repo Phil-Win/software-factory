@@ -354,6 +354,7 @@ the engine is updated.
 | Restart | `sudo systemctl restart software-factory@<suite>` (open requests are recovered from their issues; queued and held jobs, the usage-limit pause and Phil's notes come back from `state/queue.json`, and a step that was running runs again. Only a build with nothing saved, from an older engine or a lost state file, is marked blocked: reply `retry`) |
 | Run log | `sqlite3 ~<linux-user>/factory-data/factory.db 'select role, step, output_tokens, cost_usd from runs order by id desc limit 20'` |
 | Request worktrees | `~<linux-user>/factory-data/work/<app>-<issue>/` |
+| Work folder cleanup | Automatic, no config. When a request is done (merged, closed or split), the `node_modules` and `.venv` directories inside its worktrees are removed; everything else stays. Each start also sweeps the folders whose issue GitHub reports closed (unknown apps and unreadable issues are left for the next start). What was removed is listed in the folder's `deps-removed`, and a request that runs again reinstalls it from its lockfile (`npm ci`, `pnpm`/`yarn install`, `uv sync`, or a `.venv` with `pip`) before its next step. Logs: `journalctl -u software-factory@<suite> \| grep -E 'removed\|work sweep'` |
 
 Starts, stops and errors also go to `#factory-log`.
 

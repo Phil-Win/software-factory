@@ -273,6 +273,7 @@ func (c *Coordinator) approveSplit(ctx context.Context, r *Request) {
 	}
 	c.setStage(ctx, r, "done")
 	c.dropSplit(r)
+	c.cleanFinished(r)
 	c.say(ctx, r, "", fmt.Sprintf(":scissors: Split into %d requests, each in its own thread:\n%s\nThis thread is closed.", len(p.Opened), slackList.String()))
 	c.slack.React(ctx, r.Channel, r.ThreadTS, "white_check_mark")
 	if err := gh.Close(ctx, r.App.IssueRepo, r.Issue, "Split, with Phil's approval, into separate requests, each in its own thread:\n\n"+issueList.String()); err != nil {

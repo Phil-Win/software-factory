@@ -87,6 +87,7 @@ func (c *Coordinator) finishClose(ctx context.Context, r *Request, how closeHow,
 	}
 	c.say(ctx, r, "", closeMessage(how, st, running))
 	log.Printf("%s closed (%s)", r.Key(), map[closeHow]string{closeByOwner: "by its owner", closeByIssue: "issue closed"}[how])
+	c.cleanFinished(r)
 }
 
 // closeMessage is the thread's confirmation of a close.
