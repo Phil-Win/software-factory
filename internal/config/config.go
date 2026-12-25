@@ -34,6 +34,11 @@ type Config struct {
 	// DailyReport, "HH:MM" in timezone: post the status report to log_channel every day. Empty: off.
 	DailyReport string `yaml:"daily_report"`
 	Apps        []App  `yaml:"apps"`
+	// BaseDomain, optional: a bare domain such as "example.com". When set, the business analyst
+	// agrees a web address (<name>.<base_domain>) for a new app or site, or a repo's first address,
+	// and the factory posts a routing hand-off for the admin once the request's PRs merge. Unset:
+	// neither happens.
+	BaseDomain string `yaml:"base_domain"`
 	// DataAccess, optional: read-only MCP servers some roles get (e.g. GET-only views of the apps).
 	DataAccess *DataAccess `yaml:"data_access"`
 }
@@ -153,7 +158,8 @@ type Repo struct {
 
 	// LiveURL is where the deployed app is opened, e.g. "https://shop.example.com". The business
 	// analyst links the steps for checking a merged change to pages under it. It's posted in Slack
-	// and given to the role, so it must hold no secret.
+	// and given to the role, so it must hold no secret. It is also the repo's public address: with
+	// base_domain set, a repo without it may be offered one when a request gives it a web address.
 	LiveURL string `yaml:"live_url"`
 
 	// Migrations, when set: once a request's PRs merge, each migration file the PR added is posted
@@ -200,6 +206,7 @@ func Load(path string) (*Config, error) {
 			c.Apps[i].Repos[j].Base = c.Apps[i].Repos[j].BaseBranch()
 		}
 	}
+	c.BaseDomain = strings.ToLower(strings.TrimSpace(c.BaseDomain))
 	if c.RulesFile != "" && !filepath.IsAbs(c.RulesFile) {
 		c.RulesFile = filepath.Join(filepath.Dir(path), c.RulesFile)
 	}
@@ -251,6 +258,9 @@ func (c *Config) validate() error {
 		if _, _, ok := c.DailyReportAt(); !ok {
 			errs = append(errs, fmt.Sprintf("daily_report %q must be HH:MM (24-hour)", c.DailyReport))
 		}
+	}
+	if c.BaseDomain != "" && !ValidHost(c.BaseDomain) {
+		errs = append(errs, fmt.Sprintf("base_domain %q must be a bare domain such as example.com (no scheme, path, spaces or leading dot)", c.BaseDomain))
 	}
 	seen := map[string]bool{}
 	for _, a := range c.Apps {
@@ -344,3 +354,27 @@ func (c *Config) FreshSessionAfter() int {
 
 // Model returns the configured model for a role, or "" for Claude Code's default.
 func (c *Config) Model(role string) string { return c.Models[role] }
+
+// ValidHost reports whether s is a host name with two or more labels, such as example.com: each
+// label 1–63 letters, digits or hyphens, not starting or ending with a hyphen, 253 characters at
+// most, and no scheme, path, port, spaces or leading or trailing dot.
+func ValidHost(s string) bool {
+	if len(s) == 0 || len(s) > 253 {
+		return false
+	}
+	labels := strings.Split(s, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, l := range labels {
+		if len(l) == 0 || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return false
+		}
+		for _, r := range l {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}

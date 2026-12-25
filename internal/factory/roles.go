@@ -91,6 +91,7 @@ type baOut struct {
 	EstimateHours     float64        `json:"estimate_hours"`
 	EstimateReasoning string         `json:"estimate_reasoning"`
 	Features          []splitFeature `json:"features"`
+	Routing           []routeEntry   `json:"routing,omitempty"` // only with base_domain set (routing.go)
 }
 
 // splitFeature is one of the separate requests the business analyst split a request into.
@@ -102,11 +103,12 @@ type splitFeature struct {
 }
 
 type baCheckOut struct {
-	Status        string      `json:"status"`
-	Notes         string      `json:"notes"`
-	EstimateHours float64     `json:"estimate_hours"`
-	Reasoning     string      `json:"estimate_reasoning"`
-	Steps         []checkStep `json:"check_steps"`
+	Status        string       `json:"status"`
+	Notes         string       `json:"notes"`
+	EstimateHours float64      `json:"estimate_hours"`
+	Reasoning     string       `json:"estimate_reasoning"`
+	Steps         []checkStep  `json:"check_steps"`
+	Routing       []routeEntry `json:"routing,omitempty"` // only when a routing block is saved (routing.go)
 }
 
 type engOut struct {

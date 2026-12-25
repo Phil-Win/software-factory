@@ -99,7 +99,9 @@ func TestRequestOnDevelopBase(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	c := New(ctx, cfg, fs, rl, run, map[string]string{RoleBA: "ba", RoleEngineer: "eng", RoleTester: "test"}, "rules")
-	go c.Run(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); c.Run(ctx) }()
+	defer func() { cancel(); <-done }() // stop it before the temp dirs go
 
 	c.NewRequest("C1", "U1", "100.1", "Add an export")
 	fs.waitFor(t, "Requirements ready")

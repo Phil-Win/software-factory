@@ -18,6 +18,11 @@ fresh_session_after_minutes: 60   # engineer starts a new session (catching up f
 timezone: America/New_York        # IANA name for report times; default UTC
 daily_report: "08:00"             # post the status report to log_channel daily at this time; omit to turn off
 models: {}                  # role -> model (business-analyst, engineer, e2e-tester); empty = Claude Code's default
+# Optional: the domain new apps and sites live under (a bare domain, no scheme or path). When set, the
+# business analyst suggests <name>.example.com for a new app or site, or for a repo's first address, and
+# asks who may open it; after the PRs merge the factory posts an "Admin: route the address" hand-off.
+# A repo's live_url is its address: repos with one are never asked about. See docs/running.md, "Web addresses".
+# base_domain: example.com
 # Optional: read-only MCP servers for some roles (see docs/running.md, "Live data for roles").
 # data_access:
 #   mcp_config: /etc/software-factory/example.data-mcp.json
@@ -52,7 +57,8 @@ apps:
       - name: shop-web
         upstream: example-org/shop-web
         fork: example-machine-user/shop-web
-        live_url: https://shop.example.com   # optional: the steps for checking a merged change link to pages under it
+        live_url: https://shop.example.com   # optional: the repo's public address; check steps link to pages under it.
+                                             # Add it once the admin has routed the address.
         base: main          # optional, default main; the upstream branch work starts from and PRs target
         checks:
           - npm ci --no-audit --no-fund
