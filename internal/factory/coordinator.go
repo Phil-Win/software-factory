@@ -84,13 +84,21 @@ type Coordinator struct {
 
 	visions map[string]visionEntry // issue repo -> its vision section (vision.go; guarded by mu)
 
+	// Cleanup of finished work folders (cleanup.go): folders being cleaned now, and the background
+	// cleanups and sweep Run waits for before it returns (stopping: no new ones; guarded by mu).
+	cleaning  map[string]bool
+	stopping  bool
+	bg        sync.WaitGroup
+	sweepDone chan struct{} // closed when the startup sweep ends (test hook)
+
 	now   func() time.Time                     // test hook
 	after func(time.Duration) <-chan time.Time // test hook: the resume timer
 }
 
 func New(ctx context.Context, cfg *config.Config, s Slack, l *runlog.Log, run Runner, roles map[string]string, rules string) *Coordinator {
 	return &Coordinator{cfg: cfg, slack: s, log: l, run: run, roles: roles, rules: rules,
-		ctx: ctx, reqs: map[string]*Request{}, jobs: make(chan job, 200), now: time.Now, after: time.After}
+		ctx: ctx, reqs: map[string]*Request{}, jobs: make(chan job, 200), now: time.Now, after: time.After,
+		cleaning: map[string]bool{}, sweepDone: make(chan struct{})}
 }
 
 func threadKey(channel, ts string) string { return channel + "/" + ts }
@@ -166,6 +174,17 @@ func (c *Coordinator) Run(ctx context.Context) {
 	saved := c.loadState()
 	c.recover(ctx, saved.savedKeys())
 	c.restore(saved)
+	c.bg.Add(1)
+	go func() { // cleans finished folders left from before; doesn't hold up the jobs
+		defer c.bg.Done()
+		c.sweepWork(ctx)
+	}()
+	defer func() { // let background cleanups finish (they stop early once ctx ends)
+		c.mu.Lock()
+		c.stopping = true
+		c.mu.Unlock()
+		c.bg.Wait()
+	}()
 	tick := time.NewTicker(time.Duration(c.cfg.PollMinutes) * time.Minute)
 	defer tick.Stop()
 	var resume <-chan time.Time
@@ -249,6 +268,9 @@ func (c *Coordinator) do(ctx context.Context, j job) {
 	}
 	defer func() {
 		c.setRunning(j.req, false)
+		if j.req != nil && c.isDone(j.req) {
+			c.cleanFinished(j.req) // closed while this step ran: its folder is free now
+		}
 		if j.req != nil && (!errors.As(err, new(*LimitError)) || c.isDone(j.req)) {
 			c.mu.Lock()
 			j.req.limitNotified, j.req.taken = false, nil
@@ -816,6 +838,7 @@ func (c *Coordinator) stepBuild(ctx context.Context, r *Request) error {
 	if err := c.addMissing(ctx, r); err != nil {
 		return err
 	}
+	c.restoreDeps(ctx, r)
 	if c.hasWork(r) {
 		// A build already ran (e.g. it failed at the push): never reset its work.
 		return c.stepResume(ctx, r)
@@ -1034,6 +1057,7 @@ func (c *Coordinator) stepResume(ctx context.Context, r *Request) error {
 	if err := c.addMissing(ctx, r); err != nil {
 		return err
 	}
+	c.restoreDeps(ctx, r)
 	if ok, err := c.syncBases(ctx, r); !ok {
 		return err
 	}
@@ -1056,6 +1080,7 @@ func (c *Coordinator) stepRevise(ctx context.Context, r *Request, feedback strin
 	if err := c.addMissing(ctx, r); err != nil {
 		return err
 	}
+	c.restoreDeps(ctx, r)
 	var eng engOut
 	if err := c.invoke(ctx, r, RoleEngineer, "revise", "Phil's feedback on the PR(s):\n\n"+feedback+
 		"\n\nMake the changes. Don't commit or push."+mergedNote(r)+c.notes(r), schemaEngineer, &eng); err != nil {
@@ -1386,6 +1411,7 @@ func (c *Coordinator) closeMerged(ctx context.Context, r *Request, last time.Tim
 	}
 	c.routingHandoff(ctx, r)
 	c.askCheck(ctx, r, len(migs) > 0)
+	c.cleanFinished(r)
 }
 
 // mergedGuard runs before a revise. A merged PR's branch is gone from the fork, so a revise can't
