@@ -88,10 +88,27 @@ func Open(dataDir, suite string) (*Log, error) {
 			return nil, fmt.Errorf("runlog schema: %w", err)
 		}
 	}
+	if err := addColumn(db, "requests", "summary", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return nil, fmt.Errorf("runlog schema: %w", err)
+	}
 	if err := upgrade(db); err != nil {
 		return nil, fmt.Errorf("runlog upgrade: %w", err)
 	}
 	return &Log{db: db, suite: suite}, nil
+}
+
+// addColumn adds a column to an older run log's table when it's missing (additive only; SQLite
+// has no ADD COLUMN IF NOT EXISTS).
+func addColumn(db *sql.DB, table, column, decl string) error {
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name=?`, table, column).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	_, err := db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + decl)
+	return err
 }
 
 // upgrade brings an older run log's data up to date, once (PRAGMA user_version).

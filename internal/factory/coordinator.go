@@ -773,6 +773,9 @@ func (c *Coordinator) stepBA(ctx context.Context, r *Request, text string) error
 	if err := c.log.Plan(r.App.IssueRepo, r.Issue, out.Kind, strings.TrimSpace(out.ReworkOf), out.EstimateHours, out.EstimateReasoning); err != nil {
 		log.Printf("runlog: %v", err)
 	}
+	if err := c.log.SetSummary(r.App.IssueRepo, r.Issue, oneLine(out.Summary, maxSummary)); err != nil {
+		log.Printf("runlog: %v", err)
+	}
 	commentURL, err := gh.Comment(ctx, r.App.IssueRepo, r.Issue, "## Requirements (draft)\n\n"+out.Requirements)
 	if err != nil {
 		return err
@@ -783,6 +786,9 @@ func (c *Coordinator) stepBA(ctx context.Context, r *Request, text string) error
 		Text: text, Blocks: slackbot.GateBlocks(text, actApprove, actChanges, r.Key())})
 	return err
 }
+
+// maxSummary is the most characters a request's stored summary keeps.
+const maxSummary = 300
 
 // splitFeatures keeps the features that have request text, with their order numbers matching.
 func splitFeatures(in []splitFeature) []splitFeature {
