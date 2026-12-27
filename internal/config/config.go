@@ -44,6 +44,9 @@ type Config struct {
 	// StepOwners, optional: the names a PR's "After merging" steps may give as who does them.
 	// Unset: Owner and Admin. Check posts name the owner with the first and the admin with the second.
 	StepOwners []string `yaml:"step_owners"`
+	// OwnerAccounts, optional: the accounts (e-mail addresses) whose presses from another page (a file in
+	// <data_dir>/state/presses/in) the factory applies. Unset: no such press is ever applied.
+	OwnerAccounts []string `yaml:"owner_accounts"`
 }
 
 // DefaultStepOwners are the step owner names of a suite that sets none.
@@ -318,6 +321,11 @@ func (c *Config) validate() error {
 		}
 		ownerSeen[strings.ToLower(strings.TrimSpace(n))] = true
 	}
+	for _, a := range c.OwnerAccounts {
+		if !validAccount(a) {
+			errs = append(errs, fmt.Sprintf("owner_accounts: %q must be an e-mail address", a))
+		}
+	}
 	if c.DataAccess != nil {
 		errs = append(errs, c.DataAccess.validate()...)
 	}
@@ -342,6 +350,26 @@ func (c *Config) AppByChannel(id string) *App {
 		}
 	}
 	return nil
+}
+
+// validAccount reports whether a looks like an e-mail address: one @ with text on both sides, no spaces.
+func validAccount(a string) bool {
+	user, host, ok := strings.Cut(a, "@")
+	return ok && user != "" && host != "" && !strings.Contains(host, "@") && !strings.ContainsFunc(a, unicode.IsSpace)
+}
+
+// IsOwnerAccount reports whether addr is one of owner_accounts (exact match, ignoring case and outer spaces).
+func (c *Config) IsOwnerAccount(addr string) bool {
+	addr = strings.ToLower(strings.TrimSpace(addr))
+	if c == nil || addr == "" {
+		return false
+	}
+	for _, a := range c.OwnerAccounts {
+		if strings.ToLower(strings.TrimSpace(a)) == addr {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Config) IsOwner(user string) bool {

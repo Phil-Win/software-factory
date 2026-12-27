@@ -32,6 +32,9 @@ models: {}                  # role -> model (business-analyst, engineer, e2e-tes
 # Optional: who may be named in a PR's "After merging" steps (- [<who>] [Required|Optional] ...).
 # Unset: Owner and Admin. See docs/running.md, "After merging".
 # step_owners: [Owner, Admin]
+# Optional: the accounts (e-mail addresses) whose check answers from another page are applied (Works, or
+# Something's wrong with what's wrong). Unset: none are. See docs/running.md, "Checks from another page".
+# owner_accounts: [owner@example.com]
 
 apps:
   - key: shop
