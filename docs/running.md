@@ -146,6 +146,10 @@ queued within a level. Merge polling isn't affected.
   requests waiting for others with what they wait for. Empty sections say "none".
 - Levels and `next` marks are saved in `state/queue.json` (`requests`), so a restart and a usage-limit
   pause keep them. An older file loads as all normal, in its saved order.
+- For dashboards, `state/queue.json` also carries `order` (the queued job ids in the order they will
+  run, the same order as the `queue` answer; `[]` when nothing is queued; the running job isn't in it)
+  and `levels` (every open request's level: `high`, `normal` or `low`). The engine writes them on every
+  save and doesn't read them back.
 
 **Status report.** Mention the factory with `status` (top level, in an app channel or the log
 channel) and it answers in a thread: *Waiting on you* (questions to answer, requirements to approve,
@@ -272,6 +276,13 @@ Every minute the factory reads the folder, applies each press once and deletes i
 - **Already answered** when the check is `works` or `fixing`: nothing is posted or commented.
 - **Refused** with a reason: `not_owner`, `not_waiting` (no checklist, or none needed), `malformed` (another kind,
   Works with text, empty or over 2000 characters of text, a bad key) or `fix_failed`.
+- **Order presses**: kind `next` (no text) and kind `priority` (text exactly `high`, `normal` or `low`) set a
+  request's place in the order. They're applied, from an owner account, by the same code as the thread replies
+  `next` and `<level> priority`, so the level, the `next` mark, the run order and the message posted in the thread
+  are the same as for the reply. The result's `state` is `queued`, `waiting` or `noted` for `next` (which of the
+  reply's three answers it got) and the level for `priority`. The level a request already has gives
+  `already_answered` (the thread gets the reply's "Already … priority."). Refused: `malformed` (`next` with text,
+  another level, a bad key), `not_owner`, or `not_found` (no such request, or it has finished).
 - **Ignored** and deleted with no result: a file that isn't `<id>.json`, over 8 KB, older than 14 days, not JSON,
   another version, or whose id or time doesn't fit.
 

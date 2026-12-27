@@ -23,6 +23,10 @@ import (
 // replies, and writes what became of it to <data_dir>/state/presses/results/<id>.json. A press counts
 // only from an account in owner_accounts, and only while the check is waiting. Results hold no account
 // and no text, and are kept 14 days.
+//
+// A press can also set a request's place in the order (queuepress.go): `next` (no text) and `priority`
+// (text high, normal or low), applied by the same functions as the thread replies `next` and
+// `<level> priority`.
 
 const (
 	pressMaxBytes  = 8192
@@ -35,6 +39,7 @@ const (
 	pressNotWait   = "not_waiting"
 	pressMalformed = "malformed"
 	pressFixFailed = "fix_failed"
+	pressNotFound  = "not_found"
 )
 
 // PressIDRE is what a press id looks like: 32 lowercase hex characters.
@@ -189,6 +194,9 @@ const (
 
 // applyPress decides and, when it's waiting, applies one press.
 func (c *Coordinator) applyPress(ctx context.Context, p pressIn) runlog.PressRecord {
+	if p.Kind == kindNext || p.Kind == kindPriority {
+		return c.applyQueuePress(ctx, p)
+	}
 	rec := runlog.PressRecord{ID: p.ID, Kind: p.Kind, At: c.now()}
 	repo, issue, keyOK := splitKey(p.Key)
 	var k runlog.Checklist
