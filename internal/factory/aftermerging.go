@@ -3,7 +3,9 @@ package factory
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/Phil-Win/software-factory/internal/config"
 )
@@ -17,6 +19,19 @@ import (
 //	"<!--", or the end; blank lines are ignored; the content is exactly the line "Nothing to do.",
 //	or one or more step lines and nothing else:
 //	- [<who>] [Required|Optional] <what to do, and why it matters>. Check: <how to tell, or "Can't be checked">
+//
+// A new after-merging.md is held to stricter rules (CheckAfterMerging), all inside <what> so the line
+// shape above stays the same for every reader:
+//
+//   - [<who>] [Required|Optional] [<access>] <what, and why>. Check: <how, or "Can't be checked">
+//
+// <access> is exactly one of read, browser, app, host, secret, decision. [secret] and [decision] name the
+// owner desk (the first step owner); the others name the admin desk (the second). A [decision] step holds
+// "Decide:", "Options:" and "Recommended:". The text may start with one timing tag, "Not before
+// <YYYY-MM-DD>:" or "After <event>:". A step that only confirms the change works (wording such as "see
+// that" or "verify" before "Check:") is a check step, not an after-merging step. Work the factory can do
+// itself is a "Follow-up [<repo>]: <request>" line in a repo's part: it's never part of the PR's section,
+// and it's opened as a new request once the PRs merge (followups.go).
 const (
 	AfterMergingMarker = "<!-- factory:after-merging v1 -->"
 	AfterMergingFile   = "after-merging.md"
@@ -30,7 +45,178 @@ type Step struct{ Who, Need, What, Check string }
 var (
 	stepLine  = regexp.MustCompile(`^- \[([^\[\]\n]+)\] \[(Required|Optional)\] (\S.*?)\s+Check:\s*(\S.*)$`)
 	cantCheck = regexp.MustCompile(`(?i)^can['’]t be checked\.?$`)
+
+	leadTags     = regexp.MustCompile(`^((?:\[[^\[\]\n]*\]\s*)*)`)
+	oneTag       = regexp.MustCompile(`\[([^\[\]\n]*)\]`)
+	notBeforeTag = regexp.MustCompile(`^Not before (\S+?):\s*`)
+	afterTag     = regexp.MustCompile(`^After ([^:\n]+?):\s*`)
+	confirmOnly  = regexp.MustCompile(`(?i)\b(?:open the page|see that|confirm(?:s|ed|ing)?|verif(?:y|ies|ied|ying)|check that|make sure(?: that)?)\b`)
+	followUpLine = regexp.MustCompile(`^Follow-up \[([^\[\]\n]+)\]:(.*)$`)
+	decisionPart = map[string]*regexp.Regexp{
+		"Decide:":      regexp.MustCompile(`\bDecide:\s*\S`),
+		"Options:":     regexp.MustCompile(`\bOptions:\s*\S`),
+		"Recommended:": regexp.MustCompile(`\bRecommended:\s*\S`),
+	}
 )
+
+// accesses are the access tags a step may name, in the order messages list them.
+var accesses = []string{"read", "browser", "app", "host", "secret", "decision"}
+
+// ownerAccess are the accesses for the owner desk; every other access is the admin desk's.
+var ownerAccess = map[string]bool{"secret": true, "decision": true}
+
+// stepText is a step's <what>, split into its access tag, its timing tag ("" when none, else e.g.
+// "Not before 2027-01-03" or "After the first nightly run") and the rest.
+type stepText struct{ Access, When, Rest string }
+
+// FollowUp is a "Follow-up [<repo>]: <text>" line from a repo's part.
+type FollowUp struct{ Repo, Text string }
+
+func accessList() string {
+	var l []string
+	for _, a := range accesses {
+		l = append(l, "["+a+"]")
+	}
+	return strings.Join(l, " ")
+}
+
+// parseStepText splits a step's <what> and returns every problem with its tags.
+func parseStepText(what string) (stepText, []string) {
+	var st stepText
+	var probs []string
+	lead := leadTags.FindString(what)
+	rest := strings.TrimSpace(what[len(lead):])
+	tags := oneTag.FindAllStringSubmatch(lead, -1)
+	switch {
+	case len(tags) == 0:
+		probs = append(probs, "has no access: add one of "+accessList())
+	case len(tags) > 1:
+		probs = append(probs, fmt.Sprintf("has more than one access (%s): use exactly one of %s", strings.TrimSpace(lead), accessList()))
+	case !slices.Contains(accesses, tags[0][1]):
+		probs = append(probs, fmt.Sprintf("[%s] isn't an access: use one of %s", tags[0][1], accessList()))
+	default:
+		st.Access = tags[0][1]
+	}
+	timing := func(s string) (when, left string, ok bool) {
+		if m := notBeforeTag.FindStringSubmatch(s); m != nil {
+			if _, err := time.Parse("2006-01-02", m[1]); err != nil {
+				probs = append(probs, fmt.Sprintf("\"Not before %s\" isn't a valid date: write it as YYYY-MM-DD", m[1]))
+			}
+			return "Not before " + m[1], s[len(m[0]):], true
+		}
+		if m := afterTag.FindStringSubmatch(s); m != nil {
+			return "After " + strings.TrimSpace(m[1]), s[len(m[0]):], true
+		}
+		return "", s, false
+	}
+	if when, left, ok := timing(rest); ok {
+		st.When, rest = when, left
+		if _, _, again := timing(rest); again {
+			probs = append(probs, "has two timing tags: use only one \"Not before <YYYY-MM-DD>:\" or \"After <event>:\"")
+		}
+	}
+	st.Rest = strings.TrimSpace(rest)
+	return st, probs
+}
+
+// splitFollowUps takes the follow-up lines out of a part: the remaining lines, the valid follow-ups,
+// and a problem per malformed or empty one.
+func splitFollowUps(part []string) (lines []string, fus []FollowUp, probs []string) {
+	for _, l := range part {
+		t := strings.TrimSpace(l)
+		if m := followUpLine.FindStringSubmatch(t); m != nil {
+			fu := FollowUp{Repo: strings.TrimSpace(m[1]), Text: strings.TrimSpace(m[2])}
+			if fu.Text == "" {
+				probs = append(probs, fmt.Sprintf("Follow-up [%s] has no request text", fu.Repo))
+				continue
+			}
+			fus = append(fus, fu)
+			continue
+		}
+		if strings.HasPrefix(t, "Follow-up") {
+			probs = append(probs, fmt.Sprintf("%q isn't a follow-up line: write \"Follow-up [<repo>]: <request text>\"", t))
+			continue
+		}
+		lines = append(lines, l)
+	}
+	return lines, fus, probs
+}
+
+// FollowUps returns a part's valid follow-up lines.
+func FollowUps(part []string) []FollowUp {
+	_, fus, _ := splitFollowUps(part)
+	return fus
+}
+
+// deskNames are the owner desk (the first step owner) and the admin desk (the second); a missing one
+// falls back to the default.
+func deskNames(owners []string) (owner, admin string) {
+	owner, admin = config.DefaultStepOwners[0], config.DefaultStepOwners[1]
+	if len(owners) > 0 {
+		owner = owners[0]
+	}
+	if len(owners) > 1 {
+		admin = owners[1]
+	}
+	return owner, admin
+}
+
+// blank reports whether a part has nothing but blank lines.
+func blank(lines []string) bool {
+	for _, l := range lines {
+		if strings.TrimSpace(l) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// shorten is the start of a step's text, for a message.
+func shorten(s string) string {
+	if r := []rune(s); len(r) > 60 {
+		return string(r[:60]) + "…"
+	}
+	return s
+}
+
+// checkSteps applies the strict rules to a part's steps.
+func checkSteps(repo string, steps []Step, owners []string) []string {
+	owner, admin := deskNames(owners)
+	var probs []string
+	for i, s := range steps {
+		label := fmt.Sprintf("part %s, step %d (%q)", repo, i+1, shorten(s.What))
+		add := func(p string) { probs = append(probs, label+" "+p) }
+		st, ps := parseStepText(s.What)
+		for _, p := range ps {
+			add(p)
+		}
+		if confirmOnly.MatchString(st.Rest) {
+			add("only confirms the change works: that's a check step. Move it to the request's check steps; " +
+				"After merging holds only work that has to be done")
+		}
+		switch {
+		case s.Who != owner && s.Who != admin:
+			add(fmt.Sprintf("[%s] isn't an accepted name; use one of: %s, %s", s.Who, owner, admin))
+		case st.Access == "":
+		case ownerAccess[st.Access] && s.Who != owner:
+			add(fmt.Sprintf("a [%s] step names %s (only %s can do it), not %s", st.Access, owner, owner, s.Who))
+		case !ownerAccess[st.Access] && s.Who != admin:
+			add(fmt.Sprintf("a [%s] step belongs to the admin desk: name %s, not %s", st.Access, admin, s.Who))
+		}
+		if st.Access == "decision" {
+			var missing []string
+			for _, k := range []string{"Decide:", "Options:", "Recommended:"} {
+				if !decisionPart[k].MatchString(st.Rest) {
+					missing = append(missing, k)
+				}
+			}
+			if len(missing) > 0 {
+				add("is a [decision] step: it needs Decide:, Options: and Recommended:; missing: " + strings.Join(missing, ", "))
+			}
+		}
+	}
+	return probs
+}
 
 // sectionEnd reports whether a line ends a section.
 func sectionEnd(line string) bool {
@@ -104,9 +290,10 @@ func ParseAfterMergingFile(text string) (map[string][]string, error) {
 	return parts, nil
 }
 
-// CheckAfterMerging returns one message per problem with after-merging.md for the changed repos.
-// owners empty means the defaults.
-func CheckAfterMerging(text string, repos []string, owners []string) []string {
+// CheckAfterMerging returns one message per problem with after-merging.md for the changed repos: the
+// shared line rule plus the strict rules for a new file. owners empty means the defaults; appRepos are
+// the repos a follow-up may name.
+func CheckAfterMerging(text string, repos []string, owners []string, appRepos []string) []string {
 	if len(owners) == 0 {
 		owners = config.DefaultStepOwners
 	}
@@ -117,10 +304,6 @@ func CheckAfterMerging(text string, repos []string, owners []string) []string {
 	if err != nil {
 		return []string{fmt.Sprintf("%s: %v", AfterMergingFile, err)}
 	}
-	allowed := map[string]bool{}
-	for _, o := range owners {
-		allowed[o] = true
-	}
 	var probs []string
 	for _, repo := range repos {
 		part, ok := parts[repo]
@@ -128,27 +311,41 @@ func CheckAfterMerging(text string, repos []string, owners []string) []string {
 			probs = append(probs, fmt.Sprintf("no \"## %s\" part for the changed repo %s", repo, repo))
 			continue
 		}
-		steps, _, err := ParseSection(part)
+		lines, fus, fps := splitFollowUps(part)
+		for _, p := range fps {
+			probs = append(probs, fmt.Sprintf("part %s: %s", repo, p))
+		}
+		for _, fu := range fus {
+			if !slices.Contains(appRepos, fu.Repo) {
+				probs = append(probs, fmt.Sprintf("part %s: Follow-up [%s]: %s isn't one of the suite's app repos (%s)", repo, fu.Repo, fu.Repo, strings.Join(appRepos, ", ")))
+			}
+		}
+		if blank(lines) && (len(fus) > 0 || len(fps) > 0) {
+			continue
+		}
+		steps, _, err := ParseSection(lines)
 		if err != nil {
 			probs = append(probs, fmt.Sprintf("part %s: %v", repo, err))
 			continue
 		}
-		for _, s := range steps {
-			if !allowed[s.Who] {
-				probs = append(probs, fmt.Sprintf("part %s: [%s] isn't an accepted name; use one of: %s", repo, s.Who, strings.Join(owners, ", ")))
-			}
-		}
+		probs = append(probs, checkSteps(repo, steps, owners)...)
 	}
 	return probs
 }
 
 // RenderSection is a repo's part as the PR's "## After merging" section.
+// Follow-up lines are left out; a part with nothing else is "Nothing to do.".
 func RenderSection(part []string) string {
 	var lines []string
 	for _, l := range part {
-		if t := strings.TrimRight(l, " \t\r"); strings.TrimSpace(t) != "" {
-			lines = append(lines, t)
+		t := strings.TrimRight(l, " \t\r")
+		if strings.TrimSpace(t) == "" || followUpLine.MatchString(strings.TrimSpace(t)) {
+			continue
 		}
+		lines = append(lines, t)
+	}
+	if len(lines) == 0 {
+		lines = []string{nothingToDo}
 	}
 	return "## After merging\n\n" + strings.Join(lines, "\n")
 }

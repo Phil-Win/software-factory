@@ -687,6 +687,9 @@ func (c *Coordinator) system(role string, r *Request) string {
 	}
 	if role == RoleEngineer {
 		fmt.Fprintf(&b, "\nNames for <who> in %s: %s.\n", AfterMergingFile, strings.Join(c.cfg.StepOwnerNames(), ", "))
+		owner, admin := deskNames(c.cfg.StepOwnerNames())
+		fmt.Fprintf(&b, "Owner desk (for [secret] and [decision] steps): %s. Admin desk (for [read], [browser], [app] and [host] steps): %s.\n", owner, admin)
+		fmt.Fprintf(&b, "Repos for Follow-up lines: %s.\n", strings.Join(c.appRepoNames(), ", "))
 	}
 	switch {
 	case role == RoleBA:
@@ -1274,7 +1277,7 @@ func (c *Coordinator) checkAfterMerging(ctx context.Context, r *Request) []strin
 	abs, rel := c.afterMergingPath(r)
 	text, _ := os.ReadFile(abs)
 	var fails []string
-	for _, p := range CheckAfterMerging(string(text), repos, c.cfg.StepOwnerNames()) {
+	for _, p := range CheckAfterMerging(string(text), repos, c.cfg.StepOwnerNames(), c.appRepoNames()) {
 		fails = append(fails, fmt.Sprintf("[after-merging] %s: %s", rel, p))
 	}
 	return fails
@@ -1540,6 +1543,7 @@ func (c *Coordinator) closeMerged(ctx context.Context, r *Request, last time.Tim
 		c.say(ctx, r, "", migrationNote(m, true))
 	}
 	c.routingHandoff(ctx, r)
+	c.openFollowUps(ctx, r)
 	c.askCheck(ctx, r, len(migs) > 0)
 	c.cleanFinished(r)
 }

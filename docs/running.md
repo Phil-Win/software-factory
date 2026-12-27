@@ -248,6 +248,24 @@ or updated without it. Each PR description then carries a `Thread:` line with th
 `<!-- factory:after-merging v1 -->` and the repo's part as `## After merging`; updating a PR rewrites its description.
 Tools reading merged PRs can parse the section with the same rule (shared samples in `testdata/after-merging/`).
 
+A new `after-merging.md` is held to stricter rules; all of them sit inside the step's text, so the line shape (and
+every tool reading merged PRs) stays the same, and old PRs still parse:
+
+- Each step names one access right after `[Required|Optional]`: `[read]`, `[browser]`, `[app]`, `[host]`, `[secret]`
+  or `[decision]`. `[secret]` and `[decision]` steps name the first `step_owners` name (the owner desk); the others
+  name the second (the admin desk). Other names are refused.
+- A `[decision]` step holds `Decide:`, `Options:` and `Recommended:`.
+- A step may start (after the access) with one `Not before <YYYY-MM-DD>:` or `After <event>:`.
+- A step that only confirms the change works (wording such as "open the page", "see that", "confirm", "verify",
+  "check that", "make sure" before `Check:`) is refused: it belongs in the check steps.
+- `Follow-up [<repo>]: <request>` lines in a part name work the factory can do itself, in one of the enabled apps'
+  repos. They're left out of the PR's section (a part with only follow-ups shows `Nothing to do.`). Once the
+  request's PRs have all merged, each is posted as a new message in the channel of the app that works on the repo
+  (the request's own app first) and opened as a request, which waits for approval of its requirements as usual.
+  The run log's `followups` table makes sure each is opened once.
+
+Every problem in the file is listed in one refusal to the engineer.
+
 ## Checks from another page
 
 A merged request's check can also be answered from a page outside Slack (Works, or Something's wrong with what's

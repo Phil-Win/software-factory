@@ -40,19 +40,48 @@ Return a short `summary` of what you did each time; it's posted to Phil.
 ## After merging
 
 Every request gets `after-merging.md` in the change folder, next to `spec.md`: what is left to do once the PRs
-merge, who does it, and how to tell it's done. The coordinator checks it before it opens or updates a PR, and each
-PR gets its repo's part as its `## After merging` section. Write one `## <repo folder>` part per repo you changed,
-each either the single line `Nothing to do.` or one line per step:
+merge, who does it, what access it needs and how to tell it's done. The coordinator checks it before it opens or
+updates a PR, and each PR gets its repo's part as its `## After merging` section. Write one `## <repo folder>` part
+per repo you changed, each either the single line `Nothing to do.` or one line per step:
 
 ```
 ## <repo folder>
-- [<who>] [Required|Optional] <what to do, and why it matters>. Check: <how to tell it's done, or "Can't be checked">
+- [<who>] [Required|Optional] [<access>] <what to do, and why it matters>. Check: <how to tell it's done, or "Can't be checked">
 ```
 
-- `<who>` is one of the names listed under "This request" (by default `Owner` and `Admin`).
+- After merging holds only work that has to be done after the PRs merge. A look that only confirms the change
+  works (open the page and see that…, confirm, verify, check that, make sure) is not a step: it belongs in the
+  request's check steps, which the business analyst writes. Such wording before `Check:` is refused; the `Check:`
+  part may use it, since it says how to tell the work is done.
+- Leave out a step that doesn't need doing for the change to work and that nobody would miss.
+- Every step names exactly one access, directly after `[Required|Optional]`:
+  - `[read]`: look at an app, its data or a job's result.
+  - `[browser]`: open a page and use it without saving anything.
+  - `[app]`: press a button, start a job or change a setting inside an app.
+  - `[host]`: a migration, a config install, a service or a backup.
+  - `[secret]`: a token or password only the owner can create.
+  - `[decision]`: a choice, an approval, or a fact only the owner knows.
+- `<who>`: `[secret]` and `[decision]` steps name the owner desk; `[read]`, `[browser]`, `[app]` and `[host]` steps
+  name the admin desk. Both names are listed under "This request". A step that needs facts only the owner knows is
+  a `[decision]`.
+- A `[decision]` step says what to decide, the options and a recommendation:
+  `Decide: <what>. Options: <a>, <b>. Recommended: <which, and why>.`
+- Timing, optional: start the text (after the access) with `Not before <YYYY-MM-DD>:` or `After <event>:`, never
+  both. The step isn't due until then.
+- Work the factory can do itself (a change in a repo) is never a step. Write it in a repo's part as
+  `Follow-up [<repo>]: <request text that stands on its own>`, with a repo from "Repos for Follow-up lines". It's
+  left out of the PR's section and opened as a new request once the PRs merge; it waits for the owner's approval
+  like any request.
 - `Required` if things break or stay off without it; `Optional` otherwise.
 - Plain words. No hostnames, IP addresses, tokens or commands that contain secrets.
 - Migrations keep their own PR section; add a step only for what's needed beyond applying them.
+- A change that only adds something to a page, with no migration, config install, secret or decision, has
+  nothing left to do:
+
+  ```
+  ## <repo folder>
+  Nothing to do.
+  ```
 - Update the file when a revision changes what's left to do.
 
 ## Live data
