@@ -134,7 +134,7 @@ func (e *rwEnv) seedApp(n int, app, steps, state string) {
 	must(e.rl.Merged(repo, n, seedClock.Add(time.Duration(n)*time.Hour)))
 	must(e.rl.AddPR(repo, n, fmt.Sprintf("https://github.com/o/app1/pull/%d", n+100)))
 	if steps != "" {
-		must(e.rl.SetSteps(repo, n, steps))
+		must(e.rl.SetSteps(repo, n, steps, ownerStepsJSON(steps)))
 	}
 	if state != "" {
 		must(e.rl.AskCheck(repo, n, "C1", fmt.Sprintf("100.%d", n), state))
@@ -146,6 +146,9 @@ func (e *rwEnv) check(n int) runlog.Checklist {
 	k, _, err := e.rl.Checklist("o/app1", n)
 	if err != nil {
 		e.t.Fatal(err)
+	}
+	if want := ownerStepsJSON(k.Steps); k.OwnerSteps != want && (k.Steps != "" || k.OwnerSteps != "") { // what other pages show follows every rewrite; both empty: never saved
+		e.t.Errorf("request %d: owner steps are %s, want %s", n, k.OwnerSteps, want)
 	}
 	return k
 }
@@ -368,7 +371,7 @@ func TestRewritePreviewShowsProposalAndChangesNothing(t *testing.T) {
 		t.Errorf("the second preview asked Claude again: %v", got)
 	}
 	// Steps that changed since: ask again.
-	if err := e.rl.SetSteps("o/app1", 7, legacyTwo); err != nil {
+	if err := e.rl.SetSteps("o/app1", 7, legacyTwo, ownerStepsJSON(legacyTwo)); err != nil {
 		t.Fatal(err)
 	}
 	e.rewrite(false)

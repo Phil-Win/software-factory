@@ -5,6 +5,7 @@
 //	factory desk -config /etc/data-desk/<suite>.yaml -roles roles          (the data desk; see desk.go)
 //	factory info -config <file>    (the build commit and a digest per setting, as in <data_dir>/state/engine.json)
 //	factory rewrite-checks -config /etc/software-factory/<suite>.yaml -roles roles [-confirm]   (see rewrite.go)
+//	factory press-drop -config <file> <id>   (one press from another page, on stdin; see pressdrop.go)
 //
 // The suite config (and its rules file) is private to each suite and lives on the host, not in
 // this repo; suites/example.yaml shows the format.
@@ -51,6 +52,12 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "rewrite-checks" {
 		if err := runRewriteChecks(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "press-drop" {
+		if err := runPressDrop(os.Args[2:]); err != nil {
 			log.Fatal(err)
 		}
 		return

@@ -248,6 +248,41 @@ or updated without it. Each PR description then carries a `Thread:` line with th
 `<!-- factory:after-merging v1 -->` and the repo's part as `## After merging`; updating a PR rewrites its description.
 Tools reading merged PRs can parse the section with the same rule (shared samples in `testdata/after-merging/`).
 
+## Checks from another page
+
+A merged request's check can also be answered from a page outside Slack (Works, or Something's wrong with what's
+wrong). That page never talks to the factory: whatever delivers its presses runs one command on this host, as the
+suite's user, with the press on stdin:
+
+```sh
+factory press-drop -config /etc/software-factory/<suite>.yaml <id>
+```
+
+It writes `<data_dir>/state/presses/in/<id>.json` (`<id>` is 32 lowercase hex characters; at most 8 KB; a JSON object
+`{"v":1,"id","key":"owner/repo#n","kind":"works"|"wrong","text","account","at"}`). It only writes, prints nothing and
+never prints its input; a press already dropped or answered is left alone. Allow this one command for the deliverer
+if the host restricts what it may run.
+
+Every minute the factory reads the folder, applies each press once and deletes its file:
+
+- **Applied** only when `account` is listed in the optional `owner_accounts` setting (unset: never), and the check
+  is waiting (`pending` or `wrong`). Works does what the Slack button does; Something's wrong opens the fix request as
+  a typed `wrong: …` reply does, with the text as plain request text (escaped in Slack, never read as a reply or a
+  command).
+- **Already answered** when the check is `works` or `fixing`: nothing is posted or commented.
+- **Refused** with a reason: `not_owner`, `not_waiting` (no checklist, or none needed), `malformed` (another kind,
+  Works with text, empty or over 2000 characters of text, a bad key) or `fix_failed`.
+- **Ignored** and deleted with no result: a file that isn't `<id>.json`, over 8 KB, older than 14 days, not JSON,
+  another version, or whose id or time doesn't fit.
+
+The result goes to `<data_dir>/state/presses/results/<id>.json` (`{"v":1,"id","key","outcome","state","reason",
+"fix_url","at"}`; no account, no text) and the run log's `presses` table, and is kept 14 days. A press delivered
+twice is applied once.
+
+The run log also stores, per checklist, the steps the owner is shown (`checklists.owner_steps`, JSON; the same steps
+the Slack check shows), so other pages can show them without copying the rules. Older checklists are filled in at
+start-up.
+
 ## Engine report
 
 On start the factory writes `<data_dir>/state/engine.json`: its build commit, process id, start time and one digest
@@ -476,6 +511,7 @@ sudo -u <linux-user> bash -c 'cd /opt/software-factory && set -a && . /etc/softw
 | `requests` | Request: title, kind (feature / fix / rework / chore, set by the business analyst), the up-front estimate (locked at approval), when it was opened, approved, first PR'd and merged |
 | `events` | Time someone acted on a request (actor `owner`: request, answer, approve, changes, note, review, retry, check_works, check_wrong) and what the factory did (actor `factory`: each `stage:<stage>` change, `usage-limit` when a run of the request hit the Claude usage limit, `resume` when its job ran again; and from `factory rewrite-checks`, `steps-rewritten`, `steps-not-needed` or `steps-folded` once a waiting check was rewritten). Kind and time only, never message text. Factory events never count as owner touches or retries |
 | `checklists` | Request: the steps for checking it live, its thread, and where that stands (`pending`, `works`, `wrong`, `fixing` with the fix's issue). Unlike the rest, these rows are updated |
+| `presses` | Press from another page: what became of it (`done`, `already_answered`, `refused` with a reason) and the check's state after it. No account, no text |
 | `routing` | Request that agreed web addresses (with `base_domain` set): the routing block as JSON and when its hand-off was posted, so it's posted once. Updated by the final check |
 | `estimates` | Request: the business analyst's post-build estimate, made with the diff in view |
 | `checks` | Check round |

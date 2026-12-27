@@ -655,7 +655,7 @@ func (c *Coordinator) applyRewrite(ctx context.Context, m runlog.MergedRequest, 
 			return nil
 		}
 		e.Kept, e.ActiveFolds, e.Outcome = kept, active, rewriteOutcome(kept, active)
-		if err := c.log.SetSteps(m.IssueRepo, m.Issue, kept); err != nil {
+		if err := c.log.SetSteps(m.IssueRepo, m.Issue, kept, ownerStepsJSON(kept)); err != nil {
 			unavailable("the steps couldn't be saved: " + firstLine(err.Error()))
 			return nil
 		}

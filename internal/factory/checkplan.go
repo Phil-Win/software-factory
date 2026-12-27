@@ -122,6 +122,54 @@ func planSteps(stored string) stepPlan {
 	return p
 }
 
+// shownStep is a step as stored for the owner to see (checklists.owner_steps).
+type shownStep struct {
+	Do      string `json:"do"`
+	Expect  string `json:"expect"`
+	Link    string `json:"link,omitempty"`
+	Changes string `json:"changes,omitempty"`
+	Undo    string `json:"undo,omitempty"`
+}
+
+// ownerStepsJSON is the steps the owner is shown, as JSON, by the same rules as the Slack check: none → [],
+// saved before owners existed → all of them, otherwise planSteps's owner group. Other pages read it as it is.
+func ownerStepsJSON(stored string) string {
+	p := planSteps(stored)
+	var steps []checkStep
+	switch {
+	case p.empty:
+	case p.legacy:
+		if err := json.Unmarshal([]byte(stored), &steps); err != nil {
+			log.Printf("steps: %v", err)
+		}
+	default:
+		steps = p.owner
+	}
+	out := []shownStep{}
+	for _, s := range steps {
+		out = append(out, shownStep{Do: s.Do, Expect: s.Expect, Link: s.Link, Changes: s.Changes, Undo: s.Undo})
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+// backfillOwnerSteps works out the owner steps of checklists saved before they were stored.
+func (c *Coordinator) backfillOwnerSteps() {
+	rows, err := c.log.ChecklistsWithoutOwnerSteps()
+	if err != nil {
+		log.Printf("runlog: %v", err)
+		return
+	}
+	for _, k := range rows {
+		if err := c.log.SetOwnerSteps(k.IssueRepo, k.Issue, ownerStepsJSON(k.Steps)); err != nil {
+			log.Printf("runlog: %v", err)
+		}
+	}
+}
+
 // ownerNames are the names check posts give the owner and the admin: step_owners' first two.
 func (c *Coordinator) ownerNames() (owner, admin string) {
 	names := c.cfg.StepOwnerNames()

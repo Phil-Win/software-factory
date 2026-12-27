@@ -99,6 +99,10 @@ type Coordinator struct {
 	bg        sync.WaitGroup
 	sweepDone chan struct{} // closed when the startup sweep ends (test hook)
 
+	// Presses from another page (presses.go): how often the intake folder is read, and one reader at a time.
+	pressEvery time.Duration
+	pressMu    sync.Mutex
+
 	now   func() time.Time                     // test hook
 	after func(time.Duration) <-chan time.Time // test hook: the resume timer
 }
@@ -106,7 +110,7 @@ type Coordinator struct {
 func New(ctx context.Context, cfg *config.Config, s Slack, l *runlog.Log, run Runner, roles map[string]string, rules string) *Coordinator {
 	return &Coordinator{cfg: cfg, slack: s, log: l, run: run, roles: roles, rules: rules,
 		ctx: ctx, reqs: map[string]*Request{}, jobs: make(chan job, 200), wake: make(chan struct{}, 1), now: time.Now, after: time.After,
-		cleaning: map[string]bool{}, sweepDone: make(chan struct{})}
+		cleaning: map[string]bool{}, sweepDone: make(chan struct{}), pressEvery: time.Minute}
 }
 
 func threadKey(channel, ts string) string { return channel + "/" + ts }
@@ -188,6 +192,7 @@ func (c *Coordinator) setRunning(r *Request, on bool) {
 // (polls still run) until the resume timer fires.
 func (c *Coordinator) Run(ctx context.Context) {
 	saved := c.loadState()
+	c.backfillOwnerSteps()
 	c.recover(ctx, saved.savedKeys())
 	c.restore(saved)
 	c.bg.Add(1)
@@ -203,6 +208,8 @@ func (c *Coordinator) Run(ctx context.Context) {
 	}()
 	tick := time.NewTicker(time.Duration(c.cfg.PollMinutes) * time.Minute)
 	defer tick.Stop()
+	presses := time.NewTicker(c.pressEvery)
+	defer presses.Stop()
 	var resume <-chan time.Time
 	seq := 0
 	var daily <-chan time.Time
@@ -239,6 +246,19 @@ func (c *Coordinator) Run(ctx context.Context) {
 			scheduleDaily()
 		case <-tick.C:
 			c.enqueue(job{kind: "poll"})
+		case <-presses.C:
+			c.mu.Lock()
+			stopping := c.stopping
+			if !stopping {
+				c.bg.Add(1)
+			}
+			c.mu.Unlock()
+			if !stopping {
+				go func() {
+					defer c.bg.Done()
+					c.readPresses(ctx)
+				}()
+			}
 		case j := <-c.jobs: // polls: they run while paused too
 			c.do(ctx, j)
 		case <-c.wake:
