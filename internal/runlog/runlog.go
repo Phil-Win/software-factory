@@ -91,6 +91,9 @@ func Open(dataDir, suite string) (*Log, error) {
 	if err := addColumn(db, "requests", "summary", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return nil, fmt.Errorf("runlog schema: %w", err)
 	}
+	if err := addColumn(db, "checklists", "owner_steps", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return nil, fmt.Errorf("runlog schema: %w", err)
+	}
 	if err := upgrade(db); err != nil {
 		return nil, fmt.Errorf("runlog upgrade: %w", err)
 	}

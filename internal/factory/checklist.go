@@ -3,6 +3,7 @@ package factory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/url"
@@ -119,7 +120,7 @@ func (c *Coordinator) saveSteps(r *Request, steps []checkStep) {
 		}
 		text = string(b)
 	}
-	if err := c.log.SetSteps(r.App.IssueRepo, r.Issue, text); err != nil {
+	if err := c.log.SetSteps(r.App.IssueRepo, r.Issue, text, ownerStepsJSON(text)); err != nil {
 		log.Printf("runlog: %v", err)
 	}
 }
@@ -264,9 +265,11 @@ func (c *Coordinator) moveCheck(k runlog.Checklist, to string) bool {
 	return ok
 }
 
-func (c *Coordinator) markWorks(ctx context.Context, k runlog.Checklist, channel, thread string) {
+// markWorks marks k as working, and reports whether it did (false: it was already, or another press got
+// there first).
+func (c *Coordinator) markWorks(ctx context.Context, k runlog.Checklist, channel, thread string) bool {
 	if !c.moveCheck(k, runlog.CheckWorks) {
-		return
+		return false
 	}
 	c.checkEvent(k, "check_works")
 	c.slack.React(ctx, k.Channel, k.ThreadTS, "white_check_mark")
@@ -278,6 +281,7 @@ func (c *Coordinator) markWorks(ctx context.Context, k runlog.Checklist, channel
 	if _, err := gh.Comment(ctx, k.IssueRepo, k.Issue, "Checked live by Phil: it works."); err != nil {
 		log.Printf("%s#%d: commenting: %v", k.IssueRepo, k.Issue, err)
 	}
+	return true
 }
 
 func (c *Coordinator) markWrong(ctx context.Context, k runlog.Checklist, channel, thread string) {
@@ -343,33 +347,43 @@ func (c *Coordinator) checkReply(channel, thread, user, ts, text string, files [
 		go c.sayIn(ctx, channel, thread, "This one has merged. Reply `works` if it does what you asked, or `wrong: ` and what's wrong, and I'll open a request for the fix. For anything else, mention me in a new message.")
 		return true
 	}
-	go c.openFix(ctx, k, ts, what, files)
+	go c.openFix(ctx, k, ts, fixText{slack: what, issue: what}, files)
 	return true
 }
 
+// fixText is what's wrong, as it goes in the fix's Slack post (Slack-escaped) and in its request text.
+type fixText struct{ slack, issue string }
+
 // openFix opens a new request for what's wrong with a merged one: a new message in the channel, as a
-// split does, with its own thread and issue.
-func (c *Coordinator) openFix(ctx context.Context, k runlog.Checklist, ts, what string, files []slackbot.File) {
+// split does, with its own thread and issue. ts is the message that said what's wrong ("" when it came
+// from another page). It returns the fix's issue URL, and whether it moved the check (false: it was
+// already answered). Moved with an error: the fix couldn't be opened, and the check is back to wrong.
+func (c *Coordinator) openFix(ctx context.Context, k runlog.Checklist, ts string, what fixText, files []slackbot.File) (string, bool, error) {
 	if !c.moveCheck(k, runlog.CheckFixing) {
-		return
+		return "", false, nil
 	}
-	c.slack.React(ctx, k.Channel, ts, "eyes")
+	if ts != "" {
+		c.slack.React(ctx, k.Channel, ts, "eyes")
+	}
 	if k.State == runlog.CheckPending {
 		c.checkEvent(k, "check_wrong")
 	}
-	fail := func(why string) {
+	fail := func(why string) (string, bool, error) {
 		if _, err := c.log.MoveCheck(k.IssueRepo, k.Issue, runlog.CheckFixing, runlog.CheckWrong); err != nil {
 			log.Printf("runlog: %v", err)
 		}
 		c.sayIn(ctx, k.Channel, k.ThreadTS, ":warning: I couldn't open a request for the fix: "+firstLine(why)+". Reply again to retry.")
+		return "", true, errors.New(why)
 	}
 	app := c.cfg.AppByChannel(k.Channel)
 	if app == nil {
-		fail("this channel's app is turned off")
-		return
+		return fail("this channel's app is turned off")
 	}
-	if what == "" {
-		what = "(See the attached files.)"
+	if what.issue == "" {
+		what.issue = "(See the attached files.)"
+	}
+	if what.slack == "" {
+		what.slack = "(See the attached files.)"
 	}
 	key := fmt.Sprintf("%s#%d", k.IssueRepo, k.Issue)
 	title := c.log.RequestTitle(k.IssueRepo, k.Issue)
@@ -377,17 +391,15 @@ func (c *Coordinator) openFix(ctx context.Context, k runlog.Checklist, ts, what 
 		title = key
 	}
 	origin := c.slack.Permalink(ctx, k.Channel, k.ThreadTS)
-	text := fmt.Sprintf("Fix: %s\n\n%s\n\nFound while checking %s on the live app after it merged.", title, what, key)
-	post := fmt.Sprintf("Fix: %s\n\n%s\n\n_Found while checking <%s|%s> after it merged._", slackEscape.Replace(title), what, origin, key)
+	text := fmt.Sprintf("Fix: %s\n\n%s\n\nFound while checking %s on the live app after it merged.", title, what.issue, key)
+	post := fmt.Sprintf("Fix: %s\n\n%s\n\n_Found while checking <%s|%s> after it merged._", slackEscape.Replace(title), what.slack, origin, key)
 	nts, err := c.slack.Post(ctx, slackbot.Message{Channel: k.Channel, Text: post})
 	if err != nil || nts == "" {
-		fail(fmt.Sprintf("posting it: %v", err))
-		return
+		return fail(fmt.Sprintf("posting it: %v", err))
 	}
 	nr, err := c.openRequest(ctx, app, k.Channel, nts, text, files, openOpts{from: fmt.Sprintf("Fix for %s.", key)})
 	if err != nil {
-		fail(err.Error())
-		return
+		return fail(err.Error())
 	}
 	if err := c.log.SetFollowup(k.IssueRepo, k.Issue, nr.IssueURL); err != nil {
 		log.Printf("runlog: %v", err)
@@ -397,6 +409,7 @@ func (c *Coordinator) openFix(ctx context.Context, k runlog.Checklist, ts, what 
 	if _, err := gh.Comment(ctx, k.IssueRepo, k.Issue, "Checked live by Phil: something's wrong. Fix: "+nr.IssueURL); err != nil {
 		log.Printf("%s: commenting: %v", key, err)
 	}
+	return nr.IssueURL, true, nil
 }
 
 // --- "what shipped today?" and "what needs checking?" ---

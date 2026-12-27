@@ -37,7 +37,7 @@ func ownerFlow(t *testing.T, js, live, wait, setSteps string) (*flowEnv, slackbo
 	e.c.Action(actApprove, "o/app1#7", "U1", "C1", "100.1")
 	e.waitPost("pr", inThread("100.1", "PR ready"))
 	if setSteps != "" {
-		if err := e.rl.SetSteps("o/app1", 7, setSteps); err != nil {
+		if err := e.rl.SetSteps("o/app1", 7, setSteps, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
