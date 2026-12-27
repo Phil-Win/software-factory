@@ -1,0 +1,2 @@
+- [Admin] [Required] [host] Not before 2027-01-03: Apply the new settings file so the feature turns on. Check: The status page shows version 2.
+- [Owner] [Optional] [decision] Decide: keep the old export. Options: keep it, drop it. Recommended: drop it, nobody uses it. Check: Can't be checked

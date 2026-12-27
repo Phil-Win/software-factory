@@ -167,3 +167,7 @@ a check step: it goes under After merging, which the engineer writes. A change t
 host job or a config, or one fully covered by tests, has no steps for `owner`: give the admin and
 tests steps, and the factory tells Phil there's nothing for him to check. Leave `test`, `changes`
 and `undo` empty where they don't apply.
+
+A look that only confirms the change works (open a page and see that…, confirm, verify) always goes in the
+check steps, never in anything that ends up under After merging. Don't ask the engineer for After merging work
+that is only a look: After merging holds only work that has to be done.
