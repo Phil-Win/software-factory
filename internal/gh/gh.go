@@ -283,3 +283,33 @@ func EditPRBody(ctx context.Context, url, body string) error {
 	_, err := run(ctx, body, "pr", "edit", url, "--body-file", "-")
 	return err
 }
+
+// IssueWithComments reads an issue's body and its comments' bodies, oldest first.
+func IssueWithComments(ctx context.Context, repo string, n int) (body string, comments []string, err error) {
+	out, err := run(ctx, "", "issue", "view", strconv.Itoa(n), "--repo", repo, "--json", "body,comments")
+	if err != nil {
+		return "", nil, err
+	}
+	var is struct {
+		Body     string `json:"body"`
+		Comments []struct {
+			Body string `json:"body"`
+		} `json:"comments"`
+	}
+	if err := json.Unmarshal([]byte(out), &is); err != nil {
+		return "", nil, err
+	}
+	for _, c := range is.Comments {
+		comments = append(comments, c.Body)
+	}
+	return is.Body, comments, nil
+}
+
+// PRDiff returns a PR's diff, or with nameOnly the names of the files it changes, one per line.
+func PRDiff(ctx context.Context, url string, nameOnly bool) (string, error) {
+	args := []string{"pr", "diff", url}
+	if nameOnly {
+		args = append(args, "--name-only")
+	}
+	return run(ctx, "", args...)
+}
