@@ -1199,15 +1199,30 @@ func (c *Coordinator) finalCheckPrompt(r *Request) string {
 		"wrote each repo's change against its own base, new files included, into your working directory: %s. Read those "+
 		"files (the .stat first, then the .diff, in parts if it's long); don't run git for this. Also read %s/%s/spec.md and "+
 		"tests.md. Does it meet every requirement? Also estimate the engineering hours this change would have taken by hand.\n\n"+
-		"If it passes, also write check_steps: how it's checked after the merge. Give every step an owner: `owner` (%[4]s) "+
-		"opens a page, looks and says if it's right, in a minute or less; `admin` (%[5]s) does host work, and only those "+
+		"If it passes, also write check_steps: how it's checked after the merge. %s",
+		strings.Join(diffs, "; "), r.App.Repos[0].Name, r.ChangesDir(), stepsRules(r.App, owner, admin))
+}
+
+// stepsRules is how check steps are written, shared by the final check and the check rewrite
+// (rewrite.go). names are the owner's and the admin's (ownerNames); without them, the defaults.
+func stepsRules(app *config.App, names ...string) string {
+	d := config.DefaultStepOwners
+	owner, admin := d[0], d[1]
+	if len(names) > 0 {
+		owner = names[0]
+	}
+	if len(names) > 1 {
+		admin = names[1]
+	}
+	return fmt.Sprintf("Give every step an owner: `owner` (%[1]s) "+
+		"opens a page, looks and says if it's right, in a minute or less; `admin` (%[2]s) does host work, and only those "+
 		"steps may have commands; `tests` is what an automated test already proves, with that test named in `test`. "+
-		"At most %[6]d steps for %[4]s, the most important first; each is one sentence saying what to do and one saying what "+
-		"he should see, with no commands, code, API paths, file names or host names. A step for %[4]s that changes real data, "+
+		"At most %[3]d steps for %[1]s, the most important first; each is one sentence saying what to do and one saying what "+
+		"he should see, with no commands, code, API paths, file names or host names. A step for %[1]s that changes real data, "+
 		"a live listing or a price is only for when that change is the feature: then fill in `changes` and `undo`. "+
 		"Migrations, deploys and config installs are never check steps: they go under After merging. A change that only "+
-		"touches a host job or a config has no steps for %[4]s. %[7]s",
-		strings.Join(diffs, "; "), r.App.Repos[0].Name, r.ChangesDir(), owner, admin, maxOwnerSteps, liveAddresses(r.App))
+		"touches a host job or a config has no steps for %[1]s. %[4]s",
+		owner, admin, maxOwnerSteps, liveAddresses(app))
 }
 
 // checks runs every repo's configured checks plus the acceptance tests.

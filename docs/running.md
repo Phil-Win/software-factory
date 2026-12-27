@@ -424,13 +424,57 @@ the engine is updated.
 
 Starts, stops and errors also go to `#factory-log`.
 
+## Rewriting the checks already waiting (`factory rewrite-checks`)
+
+A one-off command for requests that merged before check steps had owners and still wait for a check
+(state `pending`). Each one gets new steps from the business analyst, under the same rules as a new
+request's (owners, at most 3 steps for the owner, no commands or file names, `changes`/`undo`, links
+only under the live addresses). It runs by hand, once per factory, beside the running factory:
+
+```bash
+# Preview: proposes and prints, changes nothing else
+sudo -u <linux-user> bash -c 'cd /opt/software-factory && set -a && . /etc/software-factory/<suite>.env && ./factory rewrite-checks -config /etc/software-factory/<suite>.yaml -roles roles'
+# Apply, once the preview has been read
+sudo -u <linux-user> bash -c 'cd /opt/software-factory && set -a && . /etc/software-factory/<suite>.env && ./factory rewrite-checks -config /etc/software-factory/<suite>.yaml -roles roles -confirm'
+```
+
+- **What it reads:** only requests in state `pending`. Ones that are `works`, `wrong`, `fixing` or
+  `not_needed` are never read or changed. For each, it uses the saved steps, the newest `## Requirements`
+  comment on the issue (or the issue body) and the diffs of its merged PRs, read with `gh`. Steps that
+  already have owners are left as they are ("already in the new format"). A request with no steps, or
+  whose requirements or merged PRs can't be read, or whose run fails, is listed with the reason and
+  keeps its old check.
+- **Preview** (no `-confirm`): asks the analyst once per request, in a fresh read-only session, and writes
+  the proposals to `<data_dir>/rewrite-checks/plan.json` (inputs in `<data_dir>/rewrite-checks/work/`).
+  It prints the old and new steps as the owner would see them, what was left out for the admin or the
+  tests, every fold, and closing lists of the requests that would ask for nothing and the ones that
+  couldn't be rewritten. It changes no step or state, posts nothing to Slack and writes nothing to
+  GitHub. Running it again reuses each proposal whose saved steps haven't changed.
+- **`-confirm`:** proposes whatever is still missing, then for each request re-reads its state (one
+  marked meanwhile is skipped), saves the new steps, and posts a new message in its thread: the new
+  steps with the Works / Something's wrong buttons, saying it replaces the earlier steps. A request whose
+  new steps ask the owner for nothing moves to `not_needed`, with a note and no buttons. The old message
+  and buttons stay; they act on the request's state. It ends with a summary: rewritten, folded, moved to
+  nothing to check, skipped, couldn't be rewritten (with reasons).
+- **Folding:** when a later request in the same app, still waiting for its own check, changed the same
+  page, the analyst can fold that step into it. The page is then checked once, on the later request, and
+  the earlier one keeps only its other steps, or moves to `not_needed` with a note linking the later
+  thread. A fold into a request that is no longer waiting is dropped and the step kept.
+- **Factory work goes first:** before each Claude run it waits while `state/queue.json` has any job
+  running or queued, or the factory is paused on the usage limit (requests that only wait for others
+  don't count). On the usage limit it waits until the reset time plus 1 minute and carries on.
+- **Stop and carry on:** Ctrl-C (or a crash) any time; run it again and it carries on from the plan
+  file, never repeating finished work. Once everything is applied, both commands print "Nothing to
+  rewrite." Each applied request records a `steps-rewritten`, `steps-not-needed` or `steps-folded`
+  event. The plan file and work folder can be deleted afterwards.
+
 ## Run log (SQLite)
 
 | Table | One row per |
 | --- | --- |
 | `runs` | Role run: tokens (input, output, cache), API-equivalent cost, duration, turns, permission denials, errors. `cost_usd` is the run's own cost: claude reports a resumed session's total so far, and the log keeps the increase (logs from before this were rewritten once on open, `PRAGMA user_version` 1). `models` lists every model the session has used so far |
 | `requests` | Request: title, kind (feature / fix / rework / chore, set by the business analyst), the up-front estimate (locked at approval), when it was opened, approved, first PR'd and merged |
-| `events` | Time someone acted on a request (actor `owner`: request, answer, approve, changes, note, review, retry, check_works, check_wrong) and what the factory did (actor `factory`: each `stage:<stage>` change, `usage-limit` when a run of the request hit the Claude usage limit, `resume` when its job ran again). Kind and time only, never message text. Factory events never count as owner touches or retries |
+| `events` | Time someone acted on a request (actor `owner`: request, answer, approve, changes, note, review, retry, check_works, check_wrong) and what the factory did (actor `factory`: each `stage:<stage>` change, `usage-limit` when a run of the request hit the Claude usage limit, `resume` when its job ran again; and from `factory rewrite-checks`, `steps-rewritten`, `steps-not-needed` or `steps-folded` once a waiting check was rewritten). Kind and time only, never message text. Factory events never count as owner touches or retries |
 | `checklists` | Request: the steps for checking it live, its thread, and where that stands (`pending`, `works`, `wrong`, `fixing` with the fix's issue). Unlike the rest, these rows are updated |
 | `routing` | Request that agreed web addresses (with `base_domain` set): the routing block as JSON and when its hand-off was posted, so it's posted once. Updated by the final check |
 | `estimates` | Request: the business analyst's post-build estimate, made with the diff in view |

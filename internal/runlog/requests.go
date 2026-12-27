@@ -40,7 +40,7 @@ CREATE INDEX IF NOT EXISTS events_issue ON events(issue_repo, issue);
 // Actors for Event.
 const (
 	ActorOwner   = "owner"   // a person: request, answer, approve, changes, note, review, retry, close, check_works, check_wrong
-	ActorFactory = "factory" // the coordinator: stage:<stage>, usage-limit (a run hit the Claude usage limit), resume
+	ActorFactory = "factory" // the coordinator: stage:<stage>, usage-limit (a run hit the Claude usage limit), resume; rewrite-checks: steps-rewritten, steps-not-needed, steps-folded
 )
 
 // AddRequest records a new request. It keeps an existing row (a restart re-adds open requests).

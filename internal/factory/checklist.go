@@ -90,9 +90,23 @@ func liveLink(app *config.App, link string) string {
 	return ""
 }
 
-// saveSteps keeps the steps from a passed final check until the request merges. Every step is saved
-// with an owner ("" when it gave none), so it's never taken for one saved before owners existed.
+// saveSteps keeps the steps from a passed final check until the request merges.
 func (c *Coordinator) saveSteps(r *Request, steps []checkStep) {
+	text, err := cleanSteps(r.App, steps)
+	if err != nil {
+		log.Printf("%s: steps: %v", r.Key(), err)
+		return
+	}
+	if err := c.log.SetSteps(r.App.IssueRepo, r.Issue, text); err != nil {
+		log.Printf("runlog: %v", err)
+	}
+}
+
+// cleanSteps is steps as they're saved: one line each, links only under the app's live addresses, at
+// most maxSteps, as JSON ("" for none, which replaces the steps of an earlier version of the change).
+// Every step gets an owner ("" when it gave none), so it's never taken for one saved before owners
+// existed.
+func cleanSteps(app *config.App, steps []checkStep) (string, error) {
 	var out []checkStep
 	for _, s := range steps {
 		s.Do, s.Expect = oneLine(s.Do, maxStepText), oneLine(s.Expect, maxStepText)
@@ -105,23 +119,16 @@ func (c *Coordinator) saveSteps(r *Request, steps []checkStep) {
 		}
 		s.Owner = &owner
 		s.Test, s.Changes, s.Undo = oneLine(s.Test, maxStepText), oneLine(s.Changes, maxStepText), oneLine(s.Undo, maxStepText)
-		s.Link = liveLink(r.App, s.Link)
+		s.Link = liveLink(app, s.Link)
 		if out = append(out, s); len(out) == maxSteps {
 			break
 		}
 	}
-	text := "" // none: replaces the steps of an earlier version of the change
-	if len(out) > 0 {
-		b, err := json.Marshal(out)
-		if err != nil {
-			log.Printf("%s: steps: %v", r.Key(), err)
-			return
-		}
-		text = string(b)
+	if len(out) == 0 {
+		return "", nil
 	}
-	if err := c.log.SetSteps(r.App.IssueRepo, r.Issue, text); err != nil {
-		log.Printf("runlog: %v", err)
-	}
+	b, err := json.Marshal(out)
+	return string(b), err
 }
 
 func oneLine(s string, max int) string {
