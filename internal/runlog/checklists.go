@@ -45,6 +45,9 @@ const (
 	// CheckNotNeeded: merged, and none of its steps needs the owner's eyes (only host work or what
 	// tests prove). It never waits and is never marked as checked.
 	CheckNotNeeded = "not_needed"
+	// CheckChecking: merged, and the factory checks some steps itself first (auto_checks). Nothing waits on
+	// the person yet; it moves to CheckPending or CheckNotNeeded once the results are posted.
+	CheckChecking = "checking"
 )
 
 // Checklist is one request's checklist.

@@ -5,6 +5,7 @@ package claude
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os/exec"
@@ -31,6 +32,10 @@ type Opts struct {
 	NoBuiltinTools bool   // --tools ""
 	NoSkills       bool   // --disable-slash-commands
 	Restricted     bool   // --restricted: also ignore user/project/local settings files and plugins
+
+	// Images (PNG) go inline with the prompt, as one stream-json user message, so a run with no tools can
+	// still look at them. The output is then stream-json too; Run reads its final result line.
+	Images [][]byte
 }
 
 type Usage struct {
@@ -81,6 +86,9 @@ func (r *Result) Decode(v any) error {
 // Args builds the claude command line (exported for tests).
 func Args(o Opts) []string {
 	a := []string{"-p", "--output-format", "json"}
+	if len(o.Images) > 0 {
+		a = []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"}
+	}
 	if o.Model != "" {
 		a = append(a, "--model", o.Model)
 	}
@@ -127,13 +135,25 @@ func Run(ctx context.Context, o Opts) (*Result, error) {
 	}
 	cmd := exec.CommandContext(ctx, "claude", Args(o)...)
 	cmd.Dir = o.Dir
-	cmd.Stdin = strings.NewReader(o.Prompt)
+	stdin := o.Prompt
+	if len(o.Images) > 0 {
+		b, err := imageMessage(o.Prompt, o.Images)
+		if err != nil {
+			return &Result{}, err
+		}
+		stdin = string(b)
+	}
+	cmd.Stdin = strings.NewReader(stdin)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	r := &Result{Started: time.Now()}
 	runErr := cmd.Run()
 	r.Ended = time.Now()
-	if perr := Parse(out.Bytes(), r); perr != nil {
+	stdout := out.Bytes()
+	if len(o.Images) > 0 {
+		stdout = LastResultLine(stdout)
+	}
+	if perr := Parse(stdout, r); perr != nil {
 		if runErr != nil {
 			return r, fmt.Errorf("claude: %v: %.500s", runErr, errb.String())
 		}
@@ -159,5 +179,47 @@ func Parse(b []byte, r *Result) error {
 		return fmt.Errorf("claude output isn't JSON: %w: %.300s", err, b)
 	}
 	r.Started, r.Ended = started, ended
+	return nil
+}
+
+// imageMessage is one stream-json user message: the images (base64 PNG), then the prompt text.
+func imageMessage(prompt string, images [][]byte) ([]byte, error) {
+	type source struct {
+		Type      string `json:"type"`
+		MediaType string `json:"media_type"`
+		Data      string `json:"data"`
+	}
+	type block struct {
+		Type   string  `json:"type"`
+		Text   string  `json:"text,omitempty"`
+		Source *source `json:"source,omitempty"`
+	}
+	var content []block
+	for _, img := range images {
+		content = append(content, block{Type: "image", Source: &source{Type: "base64", MediaType: "image/png", Data: base64.StdEncoding.EncodeToString(img)}})
+	}
+	content = append(content, block{Type: "text", Text: prompt})
+	b, err := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": content}})
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
+// LastResultLine returns the last line of stream-json output whose type is "result" (nil when none).
+func LastResultLine(out []byte) []byte {
+	lines := bytes.Split(out, []byte("\n"))
+	for i := len(lines) - 1; i >= 0; i-- {
+		l := bytes.TrimSpace(lines[i])
+		if len(l) == 0 {
+			continue
+		}
+		var t struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(l, &t) == nil && t.Type == "result" {
+			return l
+		}
+	}
 	return nil
 }

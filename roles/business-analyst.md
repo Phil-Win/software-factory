@@ -121,6 +121,28 @@ deliver the same change by hand: clarifying requirements, the spec, code, tests,
 fixes. Give a number and short reasoning (the pieces and roughly how long each takes). This
 second estimate is made with the diff in view; the ledger keeps it next to your up-front one.
 
+### Steps the factory checks itself (only when the prompt says so)
+
+When the final-check prompt describes `factory` steps, the factory can check plain facts on the live app
+itself after the merge, read-only, and post what it found. Write such a step with owner `factory` and a
+`probe`, using only this vocabulary:
+
+- `page`: a page or API path answers with a status, optionally containing some text. Example: the orders
+  page, path `/orders`, status 200, text "Open orders".
+- `value`: a JSON field equals a value, is within a range or exists (`field` like `items[0].price` or
+  `count`), or a figure next to a label on a page (`text` is the label, no `field`). Example: path
+  `/api/stats`, field `count`, min `1`.
+- `screenshot`: the page looks as `expect` says, judged from a screenshot. Example: path `/dashboard`,
+  expect "a chart of sales by week with no error message".
+
+Each names its `repo` (one this change touches, with a live address) and a `path` under that address.
+Prefer them for plain facts: a page loads, a figure shows, a field has a value in range. Keep anything
+that needs the owner's judgement, or that changes data, as an `owner` step. Never give a path that saves,
+deletes, sends or changes anything. Set `signin` when the page is behind sign-in. A probe the factory
+doesn't accept (another repo, a path off the live address, a word that reads as a change) becomes an owner
+step under the usual rules, so write its `do` and `expect` as you would for the owner. Without that
+paragraph in the prompt there is no `factory` owner: don't use it.
+
 ## Live data
 
 When read-only data tools are available in a run (MCP tools, listed under "This request"), you may use them to find real values the requirements depend on, such as sizes, counts and ranges, and to check what a reported bug actually looks like in the data.

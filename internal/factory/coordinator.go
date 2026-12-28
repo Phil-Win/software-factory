@@ -105,6 +105,11 @@ type Coordinator struct {
 
 	now   func() time.Time                     // test hook
 	after func(time.Duration) <-chan time.Time // test hook: the resume timer
+
+	// The factory's own checks (autocheck.go): the requests whose checker runs now (guarded by mu), and
+	// the checker's outside calls (test hooks; zero values use GitHub and real timers).
+	autoRunning map[string]bool
+	auto        autoHooks
 }
 
 func New(ctx context.Context, cfg *config.Config, s Slack, l *runlog.Log, run Runner, roles map[string]string, rules string) *Coordinator {
@@ -195,6 +200,7 @@ func (c *Coordinator) Run(ctx context.Context) {
 	c.backfillOwnerSteps()
 	c.recover(ctx, saved.savedKeys())
 	c.restore(saved)
+	c.resumeCheckers() // checks the factory was doing itself when it stopped
 	c.bg.Add(1)
 	go func() { // cleans finished folders left from before; doesn't hold up the jobs
 		defer c.bg.Done()
@@ -1171,6 +1177,9 @@ func (c *Coordinator) verifyAndShip(ctx context.Context, r *Request, commitMsg s
 	if len(routes) > 0 {
 		checkSchema, routeNote = schemaBACheckRouting, routingCheckPrompt(routes)
 	}
+	if c.cfg.AutoChecksOn() {
+		checkSchema = withAutoSteps(checkSchema)
+	}
 	for round := 1; ; round++ {
 		if ok, err := c.keepMergedOut(ctx, r); !ok {
 			return err
@@ -1223,7 +1232,24 @@ func (c *Coordinator) finalCheckPrompt(r *Request) string {
 		"files (the .stat first, then the .diff, in parts if it's long); don't run git for this. Also read %s/%s/spec.md and "+
 		"tests.md. Does it meet every requirement? Also estimate the engineering hours this change would have taken by hand.\n\n"+
 		"If it passes, also write check_steps: how it's checked after the merge. %s",
-		strings.Join(diffs, "; "), r.App.Repos[0].Name, r.ChangesDir(), stepsRules(r.App, owner, admin))
+		strings.Join(diffs, "; "), r.App.Repos[0].Name, r.ChangesDir(), stepsRules(r.App, owner, admin)) + c.autoStepsRules(r.App, owner)
+}
+
+// autoStepsRules is the paragraph on factory steps, only when the suite turns auto_checks on ("" otherwise).
+func (c *Coordinator) autoStepsRules(app *config.App, owner string) string {
+	if !c.cfg.AutoChecksOn() {
+		return ""
+	}
+	return fmt.Sprintf("\n\nSteps the factory checks itself: a fourth owner, `factory`, for plain facts on the live app that need no "+
+		"judgement. Fill in `probe` with one of three kinds: `page` (a path answers with a status, optionally showing some "+
+		"text), `value` (a JSON field equals a value, is within a range or exists; or a figure next to a label on a page) or "+
+		"`screenshot` (the page looks as `expect` says, judged from a screenshot). Its `repo` must be one this change "+
+		"touches and has a live address, and its `path` a read-only path under that address: never one that saves, "+
+		"deletes, sends or changes anything. Set `signin` when the page is behind sign-in. Prefer `factory` steps for "+
+		"plain facts (a page loads, a figure shows, a field has a value in range), and keep anything that needs %[1]s's "+
+		"judgement or a change for %[1]s as an `owner` step. A factory step whose probe isn't accepted is shown to %[1]s "+
+		"as an owner step instead, so write its `do` and `expect` as you would for him (no paths or host names in them). "+
+		"%[2]s", owner, liveAddresses(app))
 }
 
 // stepsRules is how check steps are written, shared by the final check and the check rewrite
@@ -1559,7 +1585,7 @@ func (c *Coordinator) closeMerged(ctx context.Context, r *Request, last time.Tim
 	}
 	c.routingHandoff(ctx, r)
 	c.openFollowUps(ctx, r)
-	c.askCheck(ctx, r, len(migs) > 0)
+	c.startCheck(ctx, r, len(migs) > 0)
 	c.cleanFinished(r)
 }
 

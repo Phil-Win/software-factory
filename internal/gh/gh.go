@@ -313,3 +313,20 @@ func PRDiff(ctx context.Context, url string, nameOnly bool) (string, error) {
 	}
 	return run(ctx, "", args...)
 }
+
+// PRMergeCommit returns a merged PR's merge commit.
+func PRMergeCommit(ctx context.Context, url string) (string, error) {
+	out, err := run(ctx, "", "pr", "view", url, "--json", "mergeCommit", "--jq", `.mergeCommit.oid // ""`)
+	if err != nil {
+		return "", err
+	}
+	if out == "" {
+		return "", fmt.Errorf("gh pr view %s: no merge commit", url)
+	}
+	return out, nil
+}
+
+// CompareStatus compares two commits of repo: identical, ahead (head contains base), behind or diverged.
+func CompareStatus(ctx context.Context, repo, base, head string) (string, error) {
+	return run(ctx, "", "api", "repos/"+repo+"/compare/"+base+"..."+head, "--jq", ".status")
+}

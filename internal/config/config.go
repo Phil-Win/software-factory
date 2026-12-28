@@ -5,8 +5,10 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -47,6 +49,39 @@ type Config struct {
 	// OwnerAccounts, optional: the accounts (e-mail addresses) whose presses from another page (a file in
 	// <data_dir>/state/presses/in) the factory applies. Unset: no such press is ever applied.
 	OwnerAccounts []string `yaml:"owner_accounts"`
+	// AutoChecks, optional: after a merge the factory checks the plain facts the business analyst wrote as
+	// `factory` steps itself, read-only, and posts what it found in the request's thread. Unset or not
+	// enabled: nothing of the kind happens, and a `factory` step is treated as an owner step.
+	AutoChecks *AutoChecks `yaml:"auto_checks"`
+}
+
+// AutoChecks configures the checks the factory does itself after a merge. A missing credentials file or
+// browser is never a config error: the checks that need them come back as "needs a person" instead.
+type AutoChecks struct {
+	Enabled         bool   `yaml:"enabled"`
+	CredentialsFile string `yaml:"credentials_file"`  // host file of view-only accounts (JSON); optional
+	Browser         string `yaml:"browser"`           // headless Chromium binary, for screenshots; optional
+	LiveWaitMinutes int    `yaml:"live_wait_minutes"` // how long to wait for a merge to be live; default 60
+	LivePollMinutes int    `yaml:"live_poll_minutes"` // how often to read the version addresses; default 3
+}
+
+// AutoChecksOn reports whether the suite turns on the factory's own checks.
+func (c *Config) AutoChecksOn() bool { return c != nil && c.AutoChecks != nil && c.AutoChecks.Enabled }
+
+// LiveWait is live_wait_minutes with its default.
+func (a *AutoChecks) LiveWait() time.Duration {
+	if a == nil || a.LiveWaitMinutes == 0 {
+		return 60 * time.Minute
+	}
+	return time.Duration(a.LiveWaitMinutes) * time.Minute
+}
+
+// LivePoll is live_poll_minutes with its default.
+func (a *AutoChecks) LivePoll() time.Duration {
+	if a == nil || a.LivePollMinutes == 0 {
+		return 3 * time.Minute
+	}
+	return time.Duration(a.LivePollMinutes) * time.Minute
 }
 
 // DefaultStepOwners are the step owner names of a suite that sets none.
@@ -182,6 +217,23 @@ type Repo struct {
 	// Migrations, when set: once a request's PRs merge, each migration file the PR added is posted
 	// in the thread with the commands that apply it, and a line to hand it to Claude instead.
 	Migrations *Migrations `yaml:"migrations"`
+
+	// VersionURL, optional: a public address (no sign-in) that answers with JSON holding the commit the
+	// deployed app runs. The factory's own checks wait until it reports a request's merge commit.
+	VersionURL string `yaml:"version_url"`
+	// VersionCommitField is the JSON field (dotted path) of the commit at version_url; default "commit".
+	VersionCommitField string `yaml:"version_commit_field"`
+	// CheckerAccount, optional: the name of the view-only account (in auto_checks.credentials_file) the
+	// factory's own checks use for this repo's pages behind sign-in.
+	CheckerAccount string `yaml:"checker_account"`
+}
+
+// CommitField is version_commit_field with its default.
+func (r Repo) CommitField() string {
+	if f := strings.TrimSpace(r.VersionCommitField); f != "" {
+		return f
+	}
+	return "commit"
 }
 
 // Migrations says where a repo's database migrations live and how Phil applies one. The factory
@@ -290,6 +342,12 @@ func (c *Config) validate() error {
 			if b := r.BaseBranch(); strings.ContainsFunc(b, unicode.IsSpace) || strings.HasPrefix(b, "-") {
 				errs = append(errs, fmt.Sprintf("app %q: repo %q: base %q must not contain whitespace or start with \"-\"", a.Key, r.Name, b))
 			}
+			if r.VersionURL != "" && !validVersionURL(r.VersionURL) {
+				errs = append(errs, fmt.Sprintf("app %q: repo %q: version_url %q must be an absolute http(s) address without a user name", a.Key, r.Name, r.VersionURL))
+			}
+			if r.CheckerAccount != "" && !accountNameRE.MatchString(r.CheckerAccount) {
+				errs = append(errs, fmt.Sprintf("app %q: repo %q: checker_account %q may hold only letters, digits, - and _", a.Key, r.Name, r.CheckerAccount))
+			}
 			if m := r.Migrations; m != nil && strings.Trim(m.Dir, "/ ") == "" {
 				errs = append(errs, fmt.Sprintf("app %q: repo %q: migrations.dir is required", a.Key, r.Name))
 			}
@@ -326,6 +384,14 @@ func (c *Config) validate() error {
 			errs = append(errs, fmt.Sprintf("owner_accounts: %q must be an e-mail address", a))
 		}
 	}
+	if a := c.AutoChecks; a != nil {
+		if a.LiveWaitMinutes < 0 {
+			errs = append(errs, "auto_checks: live_wait_minutes must not be negative")
+		}
+		if a.LivePollMinutes < 0 {
+			errs = append(errs, "auto_checks: live_poll_minutes must not be negative")
+		}
+	}
 	if c.DataAccess != nil {
 		errs = append(errs, c.DataAccess.validate()...)
 	}
@@ -350,6 +416,14 @@ func (c *Config) AppByChannel(id string) *App {
 		}
 	}
 	return nil
+}
+
+var accountNameRE = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// validVersionURL reports whether u is an absolute http(s) address with a host and no user info.
+func validVersionURL(u string) bool {
+	p, err := url.Parse(strings.TrimSpace(u))
+	return err == nil && (p.Scheme == "https" || p.Scheme == "http") && p.Host != "" && p.User == nil
 }
 
 // validAccount reports whether a looks like an e-mail address: one @ with text on both sides, no spaces.

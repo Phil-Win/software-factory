@@ -4,6 +4,7 @@
 package slackbot
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -299,4 +300,11 @@ func (b *Bot) Errorf(ctx context.Context, channel, format string, args ...any) {
 	if channel != "" {
 		_, _ = b.Post(ctx, Message{Channel: channel, Text: ":rotating_light: " + msg})
 	}
+}
+
+// Upload attaches a file to a thread (needs the files:write scope).
+func (b *Bot) Upload(ctx context.Context, channel, threadTS, name string, data []byte, comment string) error {
+	_, err := b.api.UploadFileContext(ctx, slack.UploadFileParameters{Reader: bytes.NewReader(data), FileSize: len(data),
+		Filename: name, Title: name, InitialComment: comment, Channel: channel, ThreadTimestamp: threadTS})
+	return err
 }

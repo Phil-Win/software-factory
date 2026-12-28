@@ -143,3 +143,30 @@ type testerOut struct {
 	Summary  string        `json:"summary"`
 	Commands []TestCommand `json:"test_commands"`
 }
+
+// probeSchema is a factory step's probe (autocheck.Probe): every field required, empty when not used.
+const probeSchema = `"probe":{"type":"object","description":"For factory: what the factory checks itself. For any other owner: every field empty, 0 or false.","properties":{
+    "kind":{"type":"string","description":"page: a page or API path answers with a status, optionally showing text. value: a JSON field (or a figure on a page next to a label) equals, is within a range, or exists. screenshot: the page looks as expect says, judged from a screenshot. Empty for other owners."},
+    "repo":{"type":"string","description":"The repo folder whose live address the path is under; one this request changes."},
+    "path":{"type":"string","description":"The path (and optional query) under that live address, starting with /. Read-only: never a path that changes anything."},
+    "status":{"type":"integer","description":"page: the expected status (0 means 200)."},
+    "text":{"type":"string","description":"page: text the answer must contain (optional). value with no field: the label next to the figure."},
+    "field":{"type":"string","description":"value: the JSON field, dots and [n] (items[0].price). Empty for a figure on a page."},
+    "equals":{"type":"string","description":"value: the expected value. Empty when min/max or exists is used."},
+    "min":{"type":"string","description":"value: the lowest allowed (inclusive), or empty."},
+    "max":{"type":"string","description":"value: the highest allowed (inclusive), or empty."},
+    "exists":{"type":"boolean","description":"value: true to check only that the field is there and not null."},
+    "signin":{"type":"boolean","description":"true when the path is behind sign-in (the factory uses its view-only account)."}},
+    "required":["kind","repo","path","status","text","field","equals","min","max","exists","signin"]}`
+
+// withAutoSteps is a check schema that also offers the factory owner and its probe (only when the suite
+// turns auto_checks on; otherwise the schemas are exactly as they were).
+func withAutoSteps(schema string) string {
+	r := strings.NewReplacer(
+		`"enum":["owner","admin","tests"],"description":"Who does it.`, `"enum":["owner","admin","tests","factory"],"description":"Who does it.`,
+		`tests: an automated test already proves it."`, `tests: an automated test already proves it. factory: the factory checks it itself after the merge, read-only (fill in probe)."`,
+		`"undo":{"type":"string","description":"When changes is set: how to undo it. Empty otherwise."}},`,
+		`"undo":{"type":"string","description":"When changes is set: how to undo it. Empty otherwise."},`+"\n  "+probeSchema+`},`,
+		`"required":["owner","do","expect","link","test","changes","undo"`, `"required":["owner","do","expect","link","test","changes","undo","probe"`)
+	return r.Replace(schema)
+}
