@@ -206,8 +206,9 @@ func (c *Coordinator) queuedFor(r *Request) (job, bool) {
 	return best, found
 }
 
-// setNext handles a `next` reply: r's next step runs before everything else queued.
-func (c *Coordinator) setNext(ctx context.Context, r *Request, ts string) {
+// setNext handles a `next` reply (or a `next` press, ts ""): r's next step runs before everything
+// else queued. It returns which case it was: "queued", "waiting" or "noted".
+func (c *Coordinator) setNext(ctx context.Context, r *Request, ts string) string {
 	c.mu.Lock()
 	c.nextSeq++
 	r.next = c.nextSeq
@@ -217,7 +218,9 @@ func (c *Coordinator) setNext(ctx context.Context, r *Request, ts string) {
 	c.mu.Unlock()
 	c.persist()
 	log.Printf("%s: next", r.Key())
-	c.slack.React(ctx, r.Channel, ts, "eyes")
+	if ts != "" {
+		c.slack.React(ctx, r.Channel, ts, "eyes")
+	}
 	switch {
 	case queued:
 		msg := fmt.Sprintf(":arrow_up: Moved up: this request's next step (%s) runs before everything else queued, once the current step finishes.", jobKindName(j.kind))
@@ -226,15 +229,18 @@ func (c *Coordinator) setNext(ctx context.Context, r *Request, ts string) {
 				jobKindName(j.kind), c.resumesAt(until))
 		}
 		c.say(ctx, r, "", msg)
+		return "queued"
 	case w != nil:
 		c.say(ctx, r, "", "This waits for "+c.depNames(c.unmerged(w.After))+", so nothing starts yet. Your `next` is kept: its first step runs "+
 			"ahead of the queue once that has merged. Do you want those moved up too? Reply `next` in their threads.")
+		return "waiting"
 	default:
 		c.say(ctx, r, "", "Noted. No step is queued for this request right now, so `next` applies to the next one it queues.")
+		return "noted"
 	}
 }
 
-// setPriority handles a `<level> priority` reply.
+// setPriority handles a `<level> priority` reply (or a `priority` press, ts "").
 func (c *Coordinator) setPriority(ctx context.Context, r *Request, ts, level string) {
 	c.mu.Lock()
 	same := r.Priority == level
@@ -251,7 +257,9 @@ func (c *Coordinator) setPriority(ctx context.Context, r *Request, ts, level str
 		}
 	}
 	log.Printf("%s: priority %s", r.Key(), levelName(level))
-	c.slack.React(ctx, r.Channel, ts, "eyes")
+	if ts != "" {
+		c.slack.React(ctx, r.Channel, ts, "eyes")
+	}
 	if same {
 		c.say(ctx, r, "", fmt.Sprintf("Already %s priority.", levelName(level)))
 		return
