@@ -6,6 +6,9 @@ import (
 	"log"
 	"regexp"
 	"strings"
+
+	"github.com/Phil-Win/software-factory/internal/autocheck"
+	"github.com/Phil-Win/software-factory/internal/config"
 )
 
 // Who checks what. Each step the business analyst writes has an owner: the person who asked (a quick
@@ -20,10 +23,11 @@ type stepPlan struct {
 	empty               bool // no steps were saved
 	legacy              bool // saved before owners existed: shown as they always were
 	owner, admin, tests []checkStep
-	unowned             int // no owner, an unknown one, a tests step naming no test, an owner step that isn't a look
-	overCap             int // owner steps past maxOwnerSteps
-	unsafeChange        int // owner steps that change real data without saying so and how to undo it
-	incomplete          int // owner steps that don't say what to expect
+	auto                []checkStep // factory steps the factory checks itself (accepted probes, in written order)
+	unowned             int         // no owner, an unknown one, a tests step naming no test, an owner step that isn't a look
+	overCap             int         // owner steps past maxOwnerSteps
+	unsafeChange        int         // owner steps that change real data without saying so and how to undo it
+	incomplete          int         // owner steps that don't say what to expect
 }
 
 // notNeeded reports whether the request has steps, none of them for the owner.
@@ -67,8 +71,20 @@ func looksLikeHostWork(text string) bool {
 // changesRealData reports whether a step's text changes real data, a listing or a price.
 func changesRealData(text string) bool { return changesRE.MatchString(text) }
 
-// planSteps sorts stored steps by owner and applies the rules, keeping the order they were written in.
-func planSteps(stored string) stepPlan {
+// autoCtx is what planStepsFor needs to accept factory steps: whether the suite turns auto_checks on, and the
+// request's changed repos (a probe may only check one of them).
+type autoCtx struct {
+	enabled bool
+	repos   []config.Repo
+}
+
+// planSteps sorts stored steps by owner and applies the rules, keeping the order they were written in. A
+// factory step is handled as an owner step.
+func planSteps(stored string) stepPlan { return planStepsFor(stored, nil) }
+
+// planStepsFor is planSteps, with factory steps whose probe ac accepts sorted into auto. Without ac (or with
+// it off), and for a probe it doesn't accept, a factory step is handled as an owner step.
+func planStepsFor(stored string, ac *autoCtx) stepPlan {
 	var steps []checkStep
 	if stored != "" {
 		if err := json.Unmarshal([]byte(stored), &steps); err != nil {
@@ -87,6 +103,15 @@ func planSteps(stored string) stepPlan {
 		owner := ""
 		if s.Owner != nil {
 			owner = strings.ToLower(strings.TrimSpace(*s.Owner))
+		}
+		if owner == stepFactory {
+			if ac != nil && ac.enabled && s.Probe != nil {
+				if ok, _ := autocheck.Validate(*s.Probe, ac.repos, s.Do+" \n "+s.Expect); ok {
+					p.auto = append(p.auto, s)
+					continue
+				}
+			}
+			owner = stepOwner
 		}
 		switch owner {
 		case stepTests:
@@ -133,8 +158,11 @@ type shownStep struct {
 
 // ownerStepsJSON is the steps the owner is shown, as JSON, by the same rules as the Slack check: none → [],
 // saved before owners existed → all of them, otherwise planSteps's owner group. Other pages read it as it is.
-func ownerStepsJSON(stored string) string {
-	p := planSteps(stored)
+func ownerStepsJSON(stored string) string { return ownerStepsJSONFor(stored, nil) }
+
+// ownerStepsJSONFor is ownerStepsJSON with factory steps planned by ac (planStepsFor).
+func ownerStepsJSONFor(stored string, ac *autoCtx) string {
+	p := planStepsFor(stored, ac)
 	var steps []checkStep
 	switch {
 	case p.empty:

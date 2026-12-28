@@ -82,14 +82,15 @@ func TestValidHost(t *testing.T) {
 	}
 }
 
-// R2: live_url stays the only per-repo address; Repo gets no new yaml key.
+// R2: live_url stays the only per-repo web address (base_domain adds no key of its own). The factory's own
+// checks (auto_checks) later added the version address, its commit field and the view-only account name.
 func TestRepoHasNoNewAddressKey(t *testing.T) {
 	var keys []string
 	rt := reflect.TypeOf(Repo{})
 	for i := 0; i < rt.NumField(); i++ {
 		keys = append(keys, strings.Split(rt.Field(i).Tag.Get("yaml"), ",")[0])
 	}
-	want := []string{"name", "upstream", "fork", "checks", "base", "live_url", "migrations"}
+	want := []string{"name", "upstream", "fork", "checks", "base", "live_url", "migrations", "version_url", "version_commit_field", "checker_account"}
 	if !reflect.DeepEqual(keys, want) {
 		t.Errorf("R2: Repo yaml keys = %v, want %v", keys, want)
 	}

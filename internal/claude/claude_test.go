@@ -62,3 +62,21 @@ func TestArgsLockedDown(t *testing.T) {
 		}
 	}
 }
+
+func TestLastResultLine(t *testing.T) {
+	out := []byte("{\"type\":\"system\"}\n{\"type\":\"assistant\"}\n{\"type\":\"result\",\"subtype\":\"success\",\"structured_output\":{\"a\":1}}\n\n")
+	var r Result
+	if err := Parse(LastResultLine(out), &r); err != nil || r.Subtype != "success" || string(r.StructuredOutput) != `{"a":1}` {
+		t.Fatalf("got %+v %v", r, err)
+	}
+	if LastResultLine([]byte("{\"type\":\"system\"}\n")) != nil {
+		t.Error("no result line should give nil")
+	}
+}
+
+func TestImageMessage(t *testing.T) {
+	b, err := imageMessage("look", [][]byte{{1, 2}})
+	if err != nil || !strings.Contains(string(b), `"type":"image"`) || !strings.Contains(string(b), `"text":"look"`) || !strings.HasSuffix(string(b), "\n") {
+		t.Fatalf("%s %v", b, err)
+	}
+}

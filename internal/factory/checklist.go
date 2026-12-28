@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Phil-Win/software-factory/internal/autocheck"
 	"github.com/Phil-Win/software-factory/internal/config"
 	"github.com/Phil-Win/software-factory/internal/gh"
 	"github.com/Phil-Win/software-factory/internal/runlog"
@@ -38,6 +39,8 @@ type checkStep struct {
 	Test    string  `json:"test,omitempty"`    // the test that covers a stepTests step
 	Changes string  `json:"changes,omitempty"` // the real data an owner step changes (only when that's the feature)
 	Undo    string  `json:"undo,omitempty"`    // how to undo Changes
+	// Probe is what a stepFactory step asks the factory to check itself (auto_checks); nil otherwise.
+	Probe *autocheck.Probe `json:"probe,omitempty"`
 }
 
 // Who does a step.
@@ -45,6 +48,9 @@ const (
 	stepOwner = "owner" // the person who asked: a quick look at a page
 	stepAdmin = "admin" // host work
 	stepTests = "tests" // an automated test proves it
+	// stepFactory: the factory checks it itself after the merge (auto_checks). Without the setting, or
+	// when its probe isn't accepted, it's handled as a stepOwner step.
+	stepFactory = "factory"
 )
 
 const (
@@ -98,7 +104,9 @@ func (c *Coordinator) saveSteps(r *Request, steps []checkStep) {
 		log.Printf("%s: steps: %v", r.Key(), err)
 		return
 	}
-	if err := c.log.SetSteps(r.App.IssueRepo, r.Issue, text, ownerStepsJSON(text)); err != nil {
+	// Until the merge says which repos changed, every app repo counts as changed (startCheck works the
+	// owner steps out again then).
+	if err := c.log.SetSteps(r.App.IssueRepo, r.Issue, text, ownerStepsJSONFor(text, c.autoCtxFor(r.App.Repos))); err != nil {
 		log.Printf("runlog: %v", err)
 	}
 }
@@ -121,6 +129,14 @@ func cleanSteps(app *config.App, steps []checkStep) (string, error) {
 		s.Owner = &owner
 		s.Test, s.Changes, s.Undo = oneLine(s.Test, maxStepText), oneLine(s.Changes, maxStepText), oneLine(s.Undo, maxStepText)
 		s.Link = liveLink(app, s.Link)
+		if s.Probe != nil {
+			if owner == stepFactory {
+				p := autocheck.Clean(*s.Probe)
+				s.Probe = &p
+			} else {
+				s.Probe = nil
+			}
+		}
 		if out = append(out, s); len(out) == maxSteps {
 			break
 		}
@@ -241,6 +257,10 @@ func (c *Coordinator) checkAction(ctx context.Context, action, key, channel, thr
 		log.Printf("%s: %s pressed, but it needs no check", key, action)
 		return
 	}
+	if k.State == runlog.CheckChecking { // the factory checks it first; the check follows in its thread
+		log.Printf("%s: %s pressed while the factory checks it", key, action)
+		return
+	}
 	if action == actWorks {
 		c.markWorks(ctx, k, channel, thread)
 	} else {
@@ -330,6 +350,10 @@ func (c *Coordinator) checkReply(channel, thread, user, ts, text string, files [
 	k, ok, err := c.log.ChecklistByThread(channel, thread)
 	if err != nil {
 		log.Printf("runlog: %v", err)
+	}
+	if ok && k.State == runlog.CheckChecking {
+		go c.sayIn(c.ctx, channel, thread, "I'm checking this one myself first; your check follows here.")
+		return true
 	}
 	if !ok || (k.State != runlog.CheckPending && k.State != runlog.CheckWrong) {
 		return false
@@ -597,7 +621,8 @@ func (c *Coordinator) postMerged(ctx context.Context, channel, ts, head string, 
 			h += "\nYou marked it as wrong: reply in its thread with what's wrong."
 		}
 		owner, admin := c.ownerNames()
-		parts := append([]string{h}, listParts(planSteps(m.Steps), m.Steps, m.URL, owner, admin)...)
+		all, _ := c.autoResults(m.IssueRepo, m.Issue)
+		parts := append(append([]string{h}, autoParts(all)...), listParts(planSteps(m.Steps), m.Steps, m.URL, owner, admin)...)
 		c.postChecklist(ctx, channel, ts, parts, fmt.Sprintf("%s#%d", m.IssueRepo, m.Issue))
 	}
 	// Lines are packed under Slack's limit, so a long week isn't cut off.
@@ -631,6 +656,8 @@ func checkNote(state string) string {
 		return ", a fix is open"
 	case runlog.CheckNotNeeded:
 		return ", no check needed"
+	case runlog.CheckChecking:
+		return ", the factory is checking it first"
 	}
 	return ""
 }

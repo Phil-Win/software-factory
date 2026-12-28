@@ -343,7 +343,8 @@ The suite's private files go in `/etc/software-factory/` (directory mode 750, gr
 
 The Slack app's bot scopes: `app_mentions:read`, `chat:write`, `chat:write.customize`,
 `reactions:write`, `channels:history`, `channels:read`, `groups:history`, `groups:read`,
-`users:read` and `files:read` (attachments). After adding a scope, reinstall the app to the
+`users:read` and `files:read` (attachments), plus `files:write` when the suite turns on
+[`auto_checks`](#checks-the-factory-does-itself-auto_checks) (its screenshots go in the thread). After adding a scope, reinstall the app to the
 workspace; the bot token stays the same.
 
 ### Repo settings
@@ -475,6 +476,72 @@ before, and nothing is posted (a routing block returned anyway is ignored).
 For another suite: add `base_domain: <your domain>` at suite level, and `live_url` to each repo once
 its address is routed. An engine from before this ignores `base_domain`, so it only takes effect once
 the engine is updated.
+
+### Checks the factory does itself (`auto_checks`)
+
+Off unless the suite config turns it on. Then the business analyst may write check steps with owner
+`factory` and a `probe`: `page` (a path answers with a status, optionally containing text), `value` (a
+JSON field equals a value, is within a range or exists, or a figure next to a label on a page) or
+`screenshot` (the page looks as the step's `expect` says). A probe is accepted only when its repo is one
+the request changed and has a `live_url`, its path stays under that address and nothing in it reads as a
+change; any other `factory` step is handled as an owner step. Without the setting every `factory` step is
+an owner step and nothing else changes.
+
+```yaml
+auto_checks:
+  enabled: true
+  credentials_file: /etc/software-factory/<suite>.checker.json   # optional: view-only accounts
+  browser: /usr/bin/chromium                                    # optional: headless, for screenshots
+  live_wait_minutes: 60                                         # optional, the default
+  live_poll_minutes: 3                                          # optional, the default
+models:
+  checker: <model>        # optional: judges screenshots; Claude Code's default otherwise
+apps:
+  - repos:
+      - name: web
+        live_url: https://web.example.com
+        version_url: https://web.example.com/version.json   # public, no sign-in, JSON with the running commit
+        version_commit_field: commit                         # optional, dotted path; default commit
+        checker_account: web                                 # optional: the account in credentials_file
+```
+
+When the request's last PR merges with accepted probes, its check goes into the state `checking` (nothing
+waits on the owner) and the thread says the factory checks first. A background checker then:
+
+1. **Waits until it's live.** It reads each needed repo's `version_url` every `live_poll_minutes` until the
+   reported commit is the merge commit or contains it (GitHub's compare says identical or ahead), up to
+   `live_wait_minutes` from the merge. No `version_url`, an unreachable or unreadable address, or the limit
+   reached: "couldn't confirm it's live", and that repo's checks don't run.
+2. **Runs each probe once**, sending only GET and HEAD requests, only to the changed repos' `live_url` and
+   `version_url` hosts, following redirects only within them, with no cookies. A page behind sign-in uses
+   the repo's `checker_account` header from the credentials file, or doesn't run ("no view-only account").
+   Screenshots are taken by the headless browser with a fresh profile, every request it makes going through
+   the same rule, and judged by one Claude run with no tools, MCP servers, skills or settings files (logged
+   as role `checker`).
+3. **Saves each result** in the run log the moment it's known (`auto_check_runs`, `auto_checks`,
+   `auto_check_live`, `auto_check_results`; append-only). A restart carries on with the probes that have no
+   result yet. Screenshots are kept under `<data_dir>/state/autochecks/`, never in the run log.
+4. **Posts** one "checked for you" message in the request's thread (failed first, then what needs the owner
+   with what it saw, what it's unsure of and its best guess, then passed, each with evidence and time;
+   screenshots attached), then the owner's check: his steps plus the failed and needs-the-owner results,
+   with the buttons. Nothing left for him: "Nothing to check", as before. It posts nowhere else, writes
+   nothing to GitHub and opens no request.
+
+Every result is `passed`, `failed` or `needs Phil` (the owner); anything skipped, errored, unsure or not run
+is never passed. Evidence is the checked field or at most 500 characters, with e-mail addresses,
+wallet-like strings, long digit runs and fields named like `email`, `name` or `cert` hidden.
+
+The credentials file is JSON, `{"<account>": {"header": "Authorization", "value": "<token>"}}`, owned by
+root and readable only by the factory's user, outside every repo. It's read at each run, so adding it
+needs no restart. Each account must be view-only, enforced by the app (every save, delete and send
+refused); the factory never tests that with a write.
+
+Set-up, each optional: a public version address per app (a static site publishes a version file from its
+deploy), the view-only accounts and the credentials file, a headless Chromium at `browser`, and the Slack
+`files:write` scope. The factory host must reach every address from the internet. Without any of them the
+factory starts and works as before; the affected checks come to the owner as `needs Phil` with the reason
+("couldn't confirm it's live", "no view-only account", "no screenshot support"), and without `files:write`
+the results are posted without images.
 
 ## Operating
 
