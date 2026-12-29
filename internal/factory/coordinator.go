@@ -100,6 +100,8 @@ type Coordinator struct {
 	pressEvery time.Duration
 	pressMu    sync.Mutex
 
+	pollTick <-chan time.Time // test hook: replaces the merge-check ticker when set
+
 	now   func() time.Time                     // test hook
 	after func(time.Duration) <-chan time.Time // test hook: the resume timer
 
@@ -190,7 +192,7 @@ func (c *Coordinator) setRunning(r *Request, on bool) {
 }
 
 // Run recovers open requests, then works through jobs one at a time until ctx ends, request jobs in
-// priority order (priority.go). While paused for the Claude usage limit, request jobs stay queued
+// priority order (priority.go), each after any queued or due merge check (pollsFirst). While paused for the Claude usage limit, request jobs stay queued
 // (polls still run) until the resume timer fires.
 func (c *Coordinator) Run(ctx context.Context) {
 	saved := c.loadState()
@@ -211,6 +213,10 @@ func (c *Coordinator) Run(ctx context.Context) {
 	}()
 	tick := time.NewTicker(time.Duration(c.cfg.PollMinutes) * time.Minute)
 	defer tick.Stop()
+	tickC := tick.C
+	if c.pollTick != nil {
+		tickC = c.pollTick
+	}
 	presses := time.NewTicker(c.pressEvery)
 	defer presses.Stop()
 	var resume <-chan time.Time
@@ -247,8 +253,10 @@ func (c *Coordinator) Run(ctx context.Context) {
 				}
 			}()
 			scheduleDaily()
-		case <-tick.C:
-			c.enqueue(job{kind: "poll"})
+		case <-tickC:
+			if len(c.jobs) == 0 { // a poll already queued is this tick's merge check too (one, not two)
+				c.enqueue(job{kind: "poll"})
+			}
 		case <-presses.C:
 			c.mu.Lock()
 			stopping := c.stopping
@@ -264,7 +272,14 @@ func (c *Coordinator) Run(ctx context.Context) {
 			}
 		case j := <-c.jobs: // polls: they run while paused too
 			c.do(ctx, j)
+			if j.kind == "poll" {
+				select { // a tick due meanwhile is this merge check's too (one, not two)
+				case <-tickC:
+				default:
+				}
+			}
 		case <-c.wake:
+			c.pollsFirst(ctx, tickC) // a queued or due merge check runs before the next request job
 			if j, ok := c.pick(); ok {
 				if j.afterLimit {
 					c.event(j.req, runlog.ActorFactory, "resume")
@@ -283,6 +298,31 @@ func (c *Coordinator) Run(ctx context.Context) {
 			seq = s
 			resume = c.after(until.Sub(c.now()))
 		}
+	}
+}
+
+// pollsFirst runs the polls already queued, and the merge check if its timer is due, so a long
+// queue of request jobs never holds them up by more than the job that was running. A due timer
+// and a queued poll make one merge check. Only Run's goroutine calls it, between jobs.
+func (c *Coordinator) pollsFirst(ctx context.Context, tickC <-chan time.Time) {
+	ticked := false
+	select {
+	case <-tickC:
+		ticked = true
+	default:
+	}
+	ran := false
+	for n := len(c.jobs); n > 0; n-- { // counted once: a poll that queues another can't loop here
+		select {
+		case j := <-c.jobs:
+			c.do(ctx, j)
+			ran = ran || j.kind == "poll"
+		default:
+			n = 0
+		}
+	}
+	if ticked && !ran {
+		c.do(ctx, job{kind: "poll"})
 	}
 }
 
