@@ -74,6 +74,13 @@ type Coordinator struct {
 	pausedBy    string // the provider's name in messages
 	pauseSeq    int
 
+	// The hold (hold.go): heldUntil is the held provider's next try, zero when not held; queued jobs
+	// wait meanwhile (guarded by mu).
+	heldUntil time.Time
+	heldBy    string        // the held provider's name in messages
+	heldKind  provider.Kind // why it's held
+	holdSeq   int
+
 	// Request jobs queued and not running, paused or not; ordered() decides their run order
 	// (priority.go). wake tells the loop there may be one to pick. nextSeq numbers `next` marks
 	// (guarded by mu).
@@ -219,8 +226,8 @@ func (c *Coordinator) Run(ctx context.Context) {
 	}
 	presses := time.NewTicker(c.pressEvery)
 	defer presses.Stop()
-	var resume <-chan time.Time
-	seq := 0
+	var resume, retry <-chan time.Time
+	seq, hseq := 0, 0
 	var daily <-chan time.Time
 	lastDaily := time.Time{}
 	scheduleDaily := func() {
@@ -240,6 +247,13 @@ func (c *Coordinator) Run(ctx context.Context) {
 	if !until.IsZero() { // a pause restored from the saved queue
 		seq = s
 		resume = c.after(until.Sub(c.now()))
+	}
+	c.mu.Lock()
+	huntil, hs := c.heldUntil, c.holdSeq
+	c.mu.Unlock()
+	if !huntil.IsZero() { // a hold restored from the saved queue
+		hseq = hs
+		retry = c.after(huntil.Sub(c.now()))
 	}
 	for {
 		select {
@@ -290,13 +304,21 @@ func (c *Coordinator) Run(ctx context.Context) {
 		case <-resume:
 			resume = nil
 			c.drain(ctx)
+		case <-retry:
+			retry = nil
+			c.openHold()
 		}
 		c.mu.Lock()
 		until, s := c.pausedUntil, c.pauseSeq
+		huntil, hs := c.heldUntil, c.holdSeq
 		c.mu.Unlock()
 		if s != seq && !until.IsZero() {
 			seq = s
 			resume = c.after(until.Sub(c.now()))
+		}
+		if hs != hseq && !huntil.IsZero() {
+			hseq = hs
+			retry = c.after(huntil.Sub(c.now()))
 		}
 	}
 }
@@ -350,11 +372,11 @@ func (c *Coordinator) do(ctx context.Context, j job) {
 		if j.req != nil && c.isDone(j.req) {
 			c.cleanFinished(j.req) // closed while this step ran: its folder is free now
 		}
-		if j.req != nil && (!errors.As(err, new(*LimitError)) || c.isDone(j.req)) {
+		if j.req != nil && (!(errors.As(err, new(*LimitError)) || errors.As(err, new(*HoldError))) || c.isDone(j.req)) {
 			c.mu.Lock()
-			j.req.limitNotified, j.req.taken = false, nil
+			j.req.limitNotified, j.req.holdNotified, j.req.taken = false, false, nil
 			c.mu.Unlock()
-			c.track(j, -1) // done; a job that hit the usage limit is held, still outstanding
+			c.track(j, -1) // done; a job that hit the usage limit or a hold is held, still outstanding
 		}
 	}()
 	switch j.kind {
@@ -382,13 +404,9 @@ func (c *Coordinator) do(ctx context.Context, j job) {
 		c.pause(ctx, j, le)
 		return
 	}
-	var so *provider.SignedOutError
-	if errors.As(err, &so) && j.req != nil {
-		r := j.req
-		c.slack.Errorf(ctx, c.cfg.LogChannel.ID, "%s %s stopped: %v", r.Key(), j.kind, err)
-		c.say(ctx, r, "", fmt.Sprintf(":octagonal_sign: The %s step stopped: %s's sign-in stopped working. Sign in to %s again by hand, "+
-			"then reply `retry`. The factory never switches accounts.", j.kind, so.Display, so.Display))
-		c.setStage(ctx, r, "blocked")
+	var he *HoldError
+	if errors.As(err, &he) && j.req != nil {
+		c.hold(ctx, j, he)
 		return
 	}
 	if err != nil {
@@ -563,18 +581,18 @@ func (c *Coordinator) Reply(channel, threadTS, user, ts, text string) {
 	if c.waitReply(ctx, r, ts, text) {
 		return
 	}
-	if until, paused := c.paused(); paused {
+	if _, why, gated := c.gated(); gated {
 		isRetry := strings.EqualFold(strings.TrimSpace(text), "retry")
 		switch {
 		case isRetry && c.waiting(r):
 			// Already held: confirm only (no job, no event; it changes nothing).
-			c.say(ctx, r, "", "Already queued: the factory is paused for the "+c.limitName()+" usage limit and resumes at "+c.resumesAt(until)+".")
+			c.say(ctx, r, "", "Already queued: "+why+".")
 			return
 		case isRetry && c.stage(r) == "blocked":
 			c.slack.React(ctx, channel, ts, "eyes")
 			c.event(r, runlog.ActorOwner, "retry")
 			c.enqueue(c.retryJob(r))
-			c.say(ctx, r, "", "Queued: the factory is paused for the "+c.limitName()+" usage limit and resumes at "+c.resumesAt(until)+".")
+			c.say(ctx, r, "", "Queued: "+why+".")
 			return
 		case c.waiting(r):
 			c.event(r, runlog.ActorOwner, "note")
@@ -798,6 +816,10 @@ func (c *Coordinator) invokeFresh(ctx context.Context, r *Request, role, step, p
 	if errors.As(err, &le) {
 		return &LimitError{Role: role, Step: step, Provider: c.prov.display(le.Provider), Resume: le.Resume, Err: err}
 	}
+	var he *provider.HoldError
+	if errors.As(err, &he) {
+		return &HoldError{Role: role, Step: step, Provider: c.prov.display(he.Provider), Kind: he.Kind, NextTry: he.NextTry, Notify: he.Notify, Err: err}
+	}
 	return fmt.Errorf("%s (%s): %w", roleDisplay[role], step, err)
 }
 
@@ -817,6 +839,7 @@ func (c *Coordinator) staleSession(r *Request, role string) bool {
 const (
 	handoffStale     = "because its cache had expired, and reloading it would cost more than catching up"
 	handoffOtherTool = "because it was made by another tool, and this turn runs on a different one"
+	handoffMissing   = "because it could no longer be found"
 )
 
 // handoff opens a fresh engineer session's prompt: where the request and the work so far are.
@@ -878,7 +901,9 @@ func (c *Coordinator) stepBA(ctx context.Context, r *Request, text string) error
 	}
 	if t := strings.TrimSpace(out.Title); t != "" && t != r.Title {
 		if err := gh.SetTitle(ctx, r.App.IssueRepo, r.Issue, t); err == nil {
+			c.mu.Lock() // the status report reads it from another goroutine
 			r.Title = t
+			c.mu.Unlock()
 			_ = c.log.SetRequestTitle(r.App.IssueRepo, r.Issue, t)
 		}
 	}

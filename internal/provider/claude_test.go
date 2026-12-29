@@ -131,19 +131,29 @@ func TestClaudeRunReportsLimit(t *testing.T) {
 	}
 }
 
-// R4: a stopped sign-in is its own condition; the limit check comes first.
-func TestClaudeRunReportsSignedOut(t *testing.T) {
-	for _, text := range []string{"Please run /login", "OAuth token has expired", "Not logged in", `API Error 401 {"type":"authentication_error"}`} {
-		t.Run(text, func(t *testing.T) {
-			res := &claude.Result{IsError: true, Result: text}
-			p := NewClaude(fakeRun(res, errors.New("claude run ended with an error: "+text), nil))
+// R1, R4: a stopped sign-in, an ended plan and an outage are each a HoldError of their kind; the
+// limit check comes first.
+func TestClaudeRunReportsHolds(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		kind Kind
+	}{
+		{"Please run /login", SignIn}, {"OAuth token has expired", SignIn}, {"Not logged in", SignIn},
+		{`API Error 401 {"type":"authentication_error"}`, SignIn},
+		{"Your subscription has ended", PlanEnded}, {"No active subscription", PlanEnded},
+		{`API Error: 529 {"type":"overloaded_error"}`, Outage}, {"API Error: 500 api_error", Outage}, {"Service Unavailable", Outage},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			res := &claude.Result{IsError: true, Result: tc.text}
+			p := NewClaude(fakeRun(res, errors.New("claude run ended with an error: "+tc.text), nil))
 			_, err := p.Run(context.Background(), Turn{})
-			var so *SignedOutError
-			if !errors.As(err, &so) || so.Provider != "claude" || so.Display != "Claude" {
-				t.Fatalf("want a SignedOutError for Claude, got %v", err)
+			var he *HoldError
+			if !errors.As(err, &he) || he.Provider != "claude" || he.Display != "Claude" || he.Kind != tc.kind {
+				t.Fatalf("want a %q HoldError for Claude, got %v", tc.kind, err)
 			}
-			if !claude.SignedOut(text) {
-				t.Fatalf("claude.SignedOut(%q) = false", text)
+			var le *LimitError
+			if errors.As(err, &le) {
+				t.Fatalf("a hold is not a limit: %v", err)
 			}
 		})
 	}
@@ -153,14 +163,113 @@ func TestClaudeRunReportsSignedOut(t *testing.T) {
 	if !errors.As(err, &le) {
 		t.Fatalf("a limit wins over a sign-in message, got %v", err)
 	}
-	// Ordinary failures stay ordinary, and the error is the same one.
+	// R2: unknown wording stays an ordinary error, the same one.
 	boom := errors.New("claude: exit status 1: something else")
 	_, err = NewClaude(fakeRun(&claude.Result{IsError: true, Result: "something else"}, boom, nil)).Run(context.Background(), Turn{})
-	if !errors.Is(err, boom) {
+	var he *HoldError
+	if !errors.Is(err, boom) || errors.As(err, &he) {
 		t.Fatalf("ordinary failure: %v", err)
 	}
-	if claude.SignedOut("API Error: 429 rate_limit_error") || claude.SignedOut("") {
-		t.Fatal("SignedOut matched a message that isn't a sign-in failure")
+	// R2: a run that worked is never a failure, whatever its text says.
+	for _, text := range []string{"usage limit reached", "please run /login", "OAuth token has expired", "API Error: 500 api_error"} {
+		ok := &claude.Result{Result: "Done. Earlier: " + text, StructuredOutput: []byte(`{}`)}
+		if _, err := NewClaude(fakeRun(ok, nil, nil)).Run(context.Background(), Turn{}); err != nil {
+			t.Errorf("successful run mentioning %q: %v", text, err)
+		}
+	}
+}
+
+// R4: the hold names the kind and what to do, without a hostname or a value.
+func TestHoldErrorTexts(t *testing.T) {
+	for _, tc := range []struct {
+		k          Kind
+		text, todo string
+	}{
+		{SignIn, "sign-in expired or refused", "sign in to Claude again by hand"},
+		{PlanEnded, "plan ended", "check the Claude plan"},
+		{Outage, "outage at the company", "the outage is on their side"},
+	} {
+		if tc.k.Text() != tc.text {
+			t.Errorf("%q: Text() = %q, want %q", tc.k, tc.k.Text(), tc.text)
+		}
+		if !strings.Contains(tc.k.Action("Claude"), tc.todo) {
+			t.Errorf("%q: Action() = %q, want it to say %q", tc.k, tc.k.Action("Claude"), tc.todo)
+		}
+	}
+	e := &HoldError{Provider: "claude", Display: "Claude", Kind: SignIn, Err: errors.New("boom")}
+	if got := e.Error(); got != "Claude is held (sign-in expired or refused): boom" {
+		t.Errorf("Error() = %q", got)
+	}
+	if !errors.Is(e, e.Err) {
+		t.Error("HoldError should unwrap to its cause")
+	}
+}
+
+// R11: a refused resume (the session isn't there) is its own error, and only for a resume.
+func TestClaudeRunReportsMissingSession(t *testing.T) {
+	text := "No conversation found with session ID: abc"
+	res := &claude.Result{IsError: true, Result: text}
+	p := NewClaude(fakeRun(res, errors.New("claude: exit status 1: "+text), nil))
+	_, err := p.Run(context.Background(), Turn{Resume: "abc"})
+	var sm *SessionMissingError
+	var he *HoldError
+	if !errors.As(err, &sm) || sm.Provider != "claude" || errors.As(err, &he) {
+		t.Fatalf("resume of a missing session: %v", err)
+	}
+	_, err = p.Run(context.Background(), Turn{})
+	if errors.As(err, &sm) || errors.As(err, &he) || err == nil {
+		t.Fatalf("without a resume the same text is an ordinary failure: %v", err)
+	}
+}
+
+// R12: a sign-in value in the environment never appears in the error or the result text.
+func TestClaudeRunRedactsEnvValues(t *testing.T) {
+	const token = "tok-FIXTURE-0123456789"
+	env := map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": token, "ANTHROPIC_API_KEY": "", "ANTHROPIC_AUTH_TOKEN": "other-FIXTURE-9876543210"}
+	for _, text := range []string{"Please run /login (token " + token + ")", "OAuth token has expired for other-FIXTURE-9876543210"} {
+		res := &claude.Result{IsError: true, Result: text}
+		p := NewClaude(fakeRun(res, errors.New("claude run ended with an error: "+text), nil))
+		p.SetEnv(func(k string) string { return env[k] })
+		got, err := p.Run(context.Background(), Turn{})
+		if err == nil {
+			t.Fatal("want an error")
+		}
+		for _, v := range []string{token, "other-FIXTURE-9876543210"} {
+			if strings.Contains(err.Error(), v) {
+				t.Errorf("error text holds a sign-in value: %v", err)
+			}
+			if got != nil && strings.Contains(got.Text, v) {
+				t.Errorf("result text holds a sign-in value: %q", got.Text)
+			}
+		}
+		var he *HoldError
+		if !errors.As(err, &he) || he.Kind != SignIn {
+			t.Errorf("redaction must not change the kind: %v", err)
+		}
+	}
+}
+
+// R12: Redact replaces long values only.
+func TestRedact(t *testing.T) {
+	env := map[string]string{"A": "abcdefgh-long-value", "B": "short"}
+	get := func(k string) string { return env[k] }
+	got := Redact("x abcdefgh-long-value y short z", get, "A", "B", "C")
+	if strings.Contains(got, "abcdefgh-long-value") || !strings.Contains(got, "[redacted]") || !strings.Contains(got, "short") {
+		t.Fatalf("Redact = %q", got)
+	}
+}
+
+// R13: a pay-per-use key stops start-up, naming the setting and never its value; a subscription token is fine.
+func TestCheckPaidUseClaude(t *testing.T) {
+	p := NewClaude(nil)
+	env := map[string]string{"ANTHROPIC_API_KEY": "dummy-value-123"}
+	err := CheckPaidUse([]Provider{p}, func(k string) string { return env[k] })
+	if err == nil || !strings.Contains(err.Error(), "ANTHROPIC_API_KEY") || strings.Contains(err.Error(), "dummy-value-123") {
+		t.Fatalf("API key: %v", err)
+	}
+	env = map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "subscription-token-123"}
+	if err := CheckPaidUse([]Provider{p}, func(k string) string { return env[k] }); err != nil {
+		t.Fatalf("a subscription token must be allowed: %v", err)
 	}
 }
 

@@ -240,6 +240,55 @@ Any other failure blocks as before.
 - A restart keeps the pause and the queue: every waiting job, the resume time and Phil's notes are saved
   to `<data_dir>/state/queue.json` and restored on start (see *Restarts*).
 
+### When Claude stops answering (held)
+
+A failed role run is sorted into one of five kinds from its result and error text:
+
+| Kind | Claude's wording (examples) | What the factory does |
+| --- | --- | --- |
+| usage limit | `usage limit reached`, `You've hit your limit` | pauses until the reset (see *Claude usage limit*) |
+| sign-in expired or refused | `Please run /login`, `OAuth token has expired`, `Not logged in`, `authentication_error` | holds |
+| plan ended | `subscription has ended`, `no active subscription` (assumed wording) | holds |
+| outage | `overloaded_error`, `Overloaded`, `API Error: 5xx`, `api_error` | holds |
+| other | anything else | the step fails and the request is blocked: reply `retry` (as before) |
+
+Only a run that failed is sorted: a successful run whose summary mentions a limit or `/login` is used
+as usual. Wording not yet seen first-hand is marked assumed in the engine's table; add the real
+wording when a log shows it.
+
+- **Held:** if another provider listed for the role can do the step, the turn moves to it. Otherwise the
+  job goes back into the queue with its id and its place, its `next` mark and Phil's notes, exactly as
+  at a usage limit. No request is blocked or marked failed, and nothing is posted in its thread. While
+  held no turn goes to the held provider except its retry; queue order, `next` marks, levels, waits and
+  replies are unchanged, and replies during the hold become notes as during a pause.
+- **One post:** when a hold starts the log channel gets one line: which provider stopped, the kind, how
+  many jobs are held and what to do. Retries that fail the same way post nothing; a new post comes only
+  when the kind changes or a new hold starts after one cleared.
+- **Retry:** the held provider is tried again by itself 10 minutes after the hold starts, then after 20,
+  40, 80, 160 and 320 minutes, then every 6 hours (the ceiling). The retry is the first queued job's own
+  next run, so it needs no separate check and spends nothing extra. The interval starts again at 10
+  minutes for the next hold.
+- **Resumed:** when a retry succeeds, the hold clears, one "Resumed" line goes to the log channel, and
+  the held jobs run in their saved order, each from its saved session or files. Nobody replies `retry`.
+  A usage limit from a held provider clears the hold and pauses as usual.
+- **What Phil does:** for a sign-in, sign in again by hand on the factory's machine and wait for the
+  next try (no `retry` needed); for an ended plan, check the plan; for an outage, nothing. The engine
+  never reads, copies, prints or moves a sign-in, never switches accounts, and blanks sign-in values
+  from the environment out of error text.
+- **Status:** the daily report has a *Held* line per held provider (kind, jobs held, since when and the
+  next try) until the hold clears, and held jobs read `held: <kind>` in the report and the `queue`
+  answer instead of `queued`.
+- **Restarts:** the hold is saved in `state/queue.json` as `holds` (provider, kind, since, failed
+  retries, next try) and `held_until` (when the queue's next try is). An older file loads as no hold.
+- **Run log:** a held run is recorded as a failed run with no cost, and the request gets a `held`
+  event (once per hold) and `resume` when its job runs again.
+- **Missing session:** when a resumed session is refused because it can't be found (it doesn't exist or
+  belongs to another account), the role starts once more in a fresh session from the saved files: the
+  engineer with its hand-off text, the analyst and tester with their fresh-session prompt. That isn't a
+  hold and the step doesn't fail; the saved session becomes the new one.
+- Requests blocked by a sign-in failure before this engine version stay blocked: reply `retry`.
+- `factory rewrite-checks` waits out a hold the same way it waits for a usage limit.
+
 ### Providers (`providers`, `role_providers`)
 
 A provider is the tool that runs a role's turns. The engine has one real provider today, `claude`
@@ -262,14 +311,14 @@ role_providers:              # per role, in order; a role without a list uses cl
   the role, the provider and what it lacks. A provider lacking only images or the data tools is skipped
   for the steps that need them.
 - **Fallback:** the first usable entry runs the turn. The next one is used only when an earlier one is at
-  its usage limit, its sign-in stopped working, or it lacks what the step needs. Each provider is used
+  its usage limit, it is held (see *When Claude stops answering*), or it lacks what the step needs. Each provider is used
   with its one account: the same provider can't be listed twice for a role, and the engine never
   switches accounts.
 - **All at their limit:** the factory pauses until the earliest reset (see *Claude usage limit*); the
   posts name the provider. It never goes past a plan's allowance and never uses a pay-per-use route.
-- **Sign-in stopped working:** the log channel says which provider needs a manual sign-in. If no other
-  entry can take the turn, the step stops and asks for `retry` once someone has signed in again by hand.
-  The engine never reads, copies or moves a sign-in.
+- **Sign-in stopped, plan ended or outage:** the provider is held and the log channel says so once. If no
+  other entry can take the turn, the job is held in the queue and retried by itself (see *When Claude
+  stops answering*). The engine never reads, copies or moves a sign-in.
 - **pay-per-use guard:** each provider names the environment settings that would bill it per use. The
   factory and `factory rewrite-checks` refuse to start while one is set for a provider that is on (for
   Claude, `ANTHROPIC_API_KEY`). A setting for a provider that is off is ignored. A flat-price plan's
@@ -649,7 +698,7 @@ sudo -u <linux-user> bash -c 'cd /opt/software-factory && set -a && . /etc/softw
 | --- | --- |
 | `runs` | Role run: provider, tokens (input, output, cache), API-equivalent cost (NULL for a provider that can't price runs), duration, turns, permission denials, errors, `format_retry` (1 for the one retry after an answer that didn't fit its format). `cost_usd` is the run's own cost: claude reports a resumed session's total so far, and the log keeps the increase (logs from before this were rewritten once on open, `PRAGMA user_version` 1). `models` lists every model the session has used so far |
 | `requests` | Request: title, kind (feature / fix / rework / chore, set by the business analyst), the up-front estimate (locked at approval), when it was opened, approved, first PR'd and merged |
-| `events` | Time someone acted on a request (actor `owner`: request, answer, approve, changes, note, review, retry, check_works, check_wrong) and what the factory did (actor `factory`: each `stage:<stage>` change, `usage-limit` when a run of the request hit the Claude usage limit, `resume` when its job ran again; and from `factory rewrite-checks`, `steps-rewritten`, `steps-not-needed` or `steps-folded` once a waiting check was rewritten). Kind and time only, never message text. Factory events never count as owner touches or retries |
+| `events` | Time someone acted on a request (actor `owner`: request, answer, approve, changes, note, review, retry, check_works, check_wrong) and what the factory did (actor `factory`: each `stage:<stage>` change, `usage-limit` when a run of the request hit the Claude usage limit, `held` when its job was held because its provider stopped answering, `resume` when its job ran again; and from `factory rewrite-checks`, `steps-rewritten`, `steps-not-needed` or `steps-folded` once a waiting check was rewritten). Kind and time only, never message text. Factory events never count as owner touches or retries |
 | `checklists` | Request: the steps for checking it live, its thread, and where that stands (`pending`, `works`, `wrong`, `fixing` with the fix's issue). Unlike the rest, these rows are updated |
 | `presses` | Press from another page: what became of it (`done`, `already_answered`, `refused` with a reason) and the check's state after it. No account, no text |
 | `routing` | Request that agreed web addresses (with `base_domain` set): the routing block as JSON and when its hand-off was posted, so it's posted once. Updated by the final check |
@@ -714,7 +763,7 @@ Each answer is one `claude -p` run, locked down:
 
 - `--tools ""`: no built-in tools (no Bash, no file tools, no web).
 - `--mcp-config <mcp_config> --strict-mcp-config`: only the desk's own MCP servers, which read the
-  suite's apps through GET requests (fg-collect-infra `tools/data-desk`).
+  suite's apps through GET requests (kept in the suite's own infrastructure repo).
 - `--permission-mode dontAsk --allowedTools <allowed_tools>`: anything not listed is denied, and
   the config refuses any allowed tool that isn't `mcp__…`.
 - `--disable-slash-commands --restricted`: no skills or commands, and no user, project or local

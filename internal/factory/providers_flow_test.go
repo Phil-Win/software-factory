@@ -14,6 +14,7 @@ import (
 	"github.com/Phil-Win/software-factory/internal/claude"
 	"github.com/Phil-Win/software-factory/internal/config"
 	"github.com/Phil-Win/software-factory/internal/provider"
+	"github.com/Phil-Win/software-factory/internal/slackbot"
 )
 
 var allRoleNames = []string{RoleBA, RoleEngineer, RoleTester}
@@ -363,7 +364,7 @@ func TestAllAtLimitWaitsForEarliestReset(t *testing.T) {
 
 func signedOut(name string) func(provider.Turn, int) (*provider.Result, error) {
 	return func(provider.Turn, int) (*provider.Result, error) {
-		return nil, &provider.SignedOutError{Provider: name, Display: strings.ToUpper(name[:1]) + name[1:], Err: errors.New("not logged in")}
+		return nil, &provider.HoldError{Provider: name, Display: strings.ToUpper(name[:1]) + name[1:], Kind: provider.SignIn, Err: errors.New("not logged in")}
 	}
 }
 
@@ -373,8 +374,8 @@ func TestSignedOutFallsToListedProvider(t *testing.T) {
 	a.script, b.script = signedOut("alpha"), b.happyScript(false)
 	e := standinFlow(t, allRolesList("alpha", "beta"), a, b)
 	e.toPR()
-	post := e.waitPost("sign-in note", inLog("sign-in stopped working"))
-	if !strings.Contains(post.Text, "Alpha") || !strings.Contains(strings.ToLower(post.Text), "by hand") {
+	post := e.waitPost("hold note", inLog("Held: Alpha"))
+	if !strings.Contains(post.Text, "sign-in") || !strings.Contains(strings.ToLower(post.Text), "by hand") {
 		t.Fatalf("sign-in message: %s", post.Text)
 	}
 	if len(b.bySchema(schemaBA)) == 0 {
@@ -382,18 +383,27 @@ func TestSignedOutFallsToListedProvider(t *testing.T) {
 	}
 }
 
-// R4: A signed out and no other entry: the step stops with a message naming A; nothing else is tried.
-func TestSignedOutStopsWithoutFallback(t *testing.T) {
+// R4 (was: the step stops): A signed out and no other entry: the job is held in the queue, the request
+// isn't blocked, and nothing is posted in its thread as a failure.
+func TestSignedOutHoldsWithoutFallback(t *testing.T) {
 	a := newStandin("alpha", signedOut("alpha"))
 	e := standinFlow(t, allRolesList("alpha"), a)
 	e.start()
 	e.c.NewRequest("C1", "U1", "100.1", "Add an export")
-	post := e.waitPost("stop", inThread("100.1", "sign-in stopped working"))
-	if !strings.Contains(post.Text, "Alpha") || !strings.Contains(strings.ToLower(post.Text), "by hand") || !strings.Contains(post.Text, "retry") {
-		t.Fatalf("stop message: %s", post.Text)
+	post := e.waitPost("hold", inLog("Held: Alpha"))
+	if !strings.Contains(strings.ToLower(post.Text), "by hand") {
+		t.Fatalf("hold message: %s", post.Text)
 	}
 	if e.count(pausePost("100.1")) != 0 {
-		t.Fatal("a sign-in stop was treated as a usage limit")
+		t.Fatal("a sign-in hold was treated as a usage limit")
+	}
+	if st := e.stage("100.1"); st == "blocked" {
+		t.Fatal("the request was blocked")
+	}
+	if n := e.count(func(m slackbot.Message) bool {
+		return m.Channel == "C1" && m.ThreadTS == "100.1" && strings.Contains(strings.ToLower(m.Text), "failed")
+	}); n != 0 {
+		t.Fatalf("a failure was posted in the thread:\n%s", e.dump())
 	}
 }
 

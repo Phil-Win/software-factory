@@ -82,3 +82,47 @@ var signedOutRe = regexp.MustCompile(`(?i)(please run /login|oauth token has exp
 
 // SignedOut reports whether a failed run's text says Claude Code's sign-in stopped working.
 func SignedOut(text string) bool { return signedOutRe.MatchString(text) }
+
+// Kind is what a failed run's text says went wrong.
+type Kind string
+
+const (
+	KindOther  Kind = ""            // anything not recognised: today's handling
+	KindLimit  Kind = "usage limit" // the usage limit (UsageLimit gives the reset)
+	KindSignIn Kind = "sign-in"     // sign-in expired or refused
+	KindPlan   Kind = "plan ended"  // the plan or subscription ended
+	KindOutage Kind = "outage"      // an outage at the company
+)
+
+// failurePhrases is Claude Code's wording per kind, checked in order: a limit first, then sign-in
+// (so a 401's text never reads as an outage), plan ended, outage. Assumed wording hasn't been seen
+// first-hand in the tool's output yet; add the real wording when a log shows it.
+var failurePhrases = []struct {
+	kind    Kind
+	re      *regexp.Regexp
+	assumed bool
+}{
+	{KindLimit, limitRe, false},
+	{KindSignIn, regexp.MustCompile(`(?i)(please run /login|oauth token has expired|not logged in|authentication_error)`), false},
+	{KindSignIn, regexp.MustCompile(`(?i)oauth token (?:was |has been )?revoked`), true},
+	{KindPlan, regexp.MustCompile(`(?i)(subscription (?:has )?(?:ended|expired|been cancell?ed)|no active subscription|plan (?:has )?ended|credit balance is too low)`), true},
+	{KindOutage, regexp.MustCompile(`(?i)(overloaded_error|\boverloaded\b|api error: 5\d\d\b|\bapi_error\b)`), false},
+	{KindOutage, regexp.MustCompile(`(?i)(internal server error|service unavailable|api error: connection error)`), true},
+}
+
+// Classify returns the kind of failure a failed run's text (result and error text joined) shows.
+// Only call it for a run that failed: a summary that mentions a limit is not a failure.
+func Classify(text string) Kind {
+	for _, p := range failurePhrases {
+		if p.re.MatchString(text) {
+			return p.kind
+		}
+	}
+	return KindOther
+}
+
+var sessionMissingRe = regexp.MustCompile(`(?i)no conversation found with session id`)
+
+// SessionMissing reports whether a resume was refused because the session isn't there (it doesn't
+// exist, or belongs to another account).
+func SessionMissing(text string) bool { return sessionMissingRe.MatchString(text) }

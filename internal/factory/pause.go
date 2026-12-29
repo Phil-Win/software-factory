@@ -51,11 +51,11 @@ func (c *Coordinator) paused() (time.Time, bool) {
 	return c.pausedUntil, !c.pausedUntil.IsZero()
 }
 
-// waiting reports whether the factory is paused with a job for r held.
+// waiting reports whether the factory is paused or held with a job for r waiting.
 func (c *Coordinator) waiting(r *Request) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.pausedUntil.IsZero() {
+	if c.pausedUntil.IsZero() && c.heldUntil.IsZero() {
 		return false
 	}
 	_, ok := c.queuedFor(r)
@@ -72,17 +72,7 @@ func (c *Coordinator) pause(ctx context.Context, j job, le *LimitError) {
 	c.pausedUntil = le.Resume
 	c.pausedBy = le.name()
 	c.pauseSeq++
-	if j.usedNext != 0 && r.next == 0 {
-		r.next = j.usedNext
-	}
-	j.usedNext, j.rerun = 0, false
-	c.queue = append(c.queue, j)
-	if c.current == j.id {
-		c.current = 0 // held, not running: a restart doesn't run it ahead of the queue
-	}
-	n := len(c.queue)
-	r.Notes = append(r.taken, r.Notes...)
-	r.taken = nil
+	n := c.requeue(j)
 	again := r.limitNotified
 	r.limitNotified = true
 	c.mu.Unlock()
@@ -97,6 +87,24 @@ func (c *Coordinator) pause(ctx context.Context, j job, le *LimitError) {
 		"the factory resumes at %s. Nothing to do: it carries on by itself.", le.name(), roleDisplay[le.Role], le.Step, when))
 	c.logPost(ctx, fmt.Sprintf("Paused: %s usage limit reached on %s (%s, %s). Resumes at %s. %s waiting.",
 		le.name(), r.Key(), roleDisplay[le.Role], le.Step, when, plural(n, "job")))
+}
+
+// requeue puts j back into the queue with its id, so it keeps its place: a `next` mark it used is put
+// back (the step didn't finish), and so are the notes its run took. It returns the queue's length.
+// Callers hold c.mu.
+func (c *Coordinator) requeue(j job) int {
+	r := j.req
+	if j.usedNext != 0 && r.next == 0 {
+		r.next = j.usedNext
+	}
+	j.usedNext, j.rerun = 0, false
+	c.queue = append(c.queue, j)
+	if c.current == j.id {
+		c.current = 0 // held, not running: a restart doesn't run it ahead of the queue
+	}
+	r.Notes = append(r.taken, r.Notes...)
+	r.taken = nil
+	return len(c.queue)
 }
 
 // drain ends the pause; the loop then runs the queued jobs in their order (priority.go), pausing
@@ -121,13 +129,15 @@ func (c *Coordinator) resumesAt(t time.Time) string {
 	return fmt.Sprintf("%s (in about %s)", resumeClock(t, c.now()), about(t.Sub(c.now())))
 }
 
-// pauseNote is added to a confirmation while paused: who starts when the factory resumes.
+// pauseNote is added to a confirmation while paused or held: who starts when the factory carries on.
 func (c *Coordinator) pauseNote(who string) string {
-	until, ok := c.paused()
-	if !ok {
-		return ""
+	if until, ok := c.paused(); ok {
+		return fmt.Sprintf(" The factory is paused for the %s usage limit; the %s starts when it resumes at %s.", c.limitName(), who, c.resumesAt(until))
 	}
-	return fmt.Sprintf(" The factory is paused for the %s usage limit; the %s starts when it resumes at %s.", c.limitName(), who, c.resumesAt(until))
+	if until, why, ok := c.heldGate(); ok {
+		return fmt.Sprintf(" The factory is %s; the %s starts when it answers again (next try at %s).", why, who, c.resumesAt(until))
+	}
+	return ""
 }
 
 // resumeClock shows t in its own zone, with the date when it isn't today there.

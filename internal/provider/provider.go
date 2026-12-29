@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -102,18 +103,83 @@ func (e *LimitError) Error() string {
 
 func (e *LimitError) Unwrap() error { return e.Err }
 
-// SignedOutError is a turn that failed because the provider's sign-in stopped working. Only a
-// person can sign in again; the engine never touches a sign-in.
-type SignedOutError struct {
+// Kind is why a provider is held: it stopped answering in a way the engine waits out.
+type Kind string
+
+const (
+	SignIn    Kind = "sign-in"    // the sign-in expired or was refused
+	PlanEnded Kind = "plan ended" // the plan or subscription ended
+	Outage    Kind = "outage"     // an outage at the company
+)
+
+// Text is the kind in messages.
+func (k Kind) Text() string {
+	switch k {
+	case SignIn:
+		return "sign-in expired or refused"
+	case PlanEnded:
+		return "plan ended"
+	case Outage:
+		return "outage at the company"
+	}
+	return string(k)
+}
+
+// Action is what the owner needs to do about a hold of this kind on the provider named display.
+func (k Kind) Action(display string) string {
+	switch k {
+	case SignIn:
+		return "sign in to " + display + " again by hand on the factory's machine"
+	case PlanEnded:
+		return "check the " + display + " plan"
+	case Outage:
+		return "nothing: the outage is on their side"
+	}
+	return "nothing"
+}
+
+// HoldError is a turn that failed because the provider stopped answering: its sign-in expired or was
+// refused, its plan ended, or it has an outage. The engine holds the work and retries by itself; only
+// a person can sign in again, and the engine never touches a sign-in. NextTry and Notify are set by
+// the engine (the provider leaves them zero): when the held provider is tried next, and whether this
+// hold is new or changed kind (so it's announced).
+type HoldError struct {
 	Provider, Display string
+	Kind              Kind
+	NextTry           time.Time
+	Notify            bool
 	Err               error
 }
 
-func (e *SignedOutError) Error() string {
-	return fmt.Sprintf("%s's sign-in stopped working: %v", e.Display, e.Err)
+func (e *HoldError) Error() string {
+	return fmt.Sprintf("%s is held (%s): %v", e.Display, e.Kind.Text(), e.Err)
 }
 
-func (e *SignedOutError) Unwrap() error { return e.Err }
+func (e *HoldError) Unwrap() error { return e.Err }
+
+// SessionMissingError is a resume the provider refused because the session isn't there (it doesn't
+// exist, or belongs to another account). The engine starts the role over in a fresh session.
+type SessionMissingError struct {
+	Provider string
+	Err      error
+}
+
+func (e *SessionMissingError) Error() string {
+	return fmt.Sprintf("%s couldn't resume the session: %v", e.Provider, e.Err)
+}
+
+func (e *SessionMissingError) Unwrap() error { return e.Err }
+
+// Redact replaces the value of each named environment setting found in text with "[redacted]".
+// Values shorter than 8 characters are left alone, so a short value never blanks ordinary words.
+func Redact(text string, getenv func(string) string, envs ...string) string {
+	for _, env := range envs {
+		if v := getenv(env); len(v) >= 8 {
+			text = strings.ReplaceAll(text, v, "[redacted]")
+		}
+	}
+	return text
+}
 
 // CheckPaidUse refuses when a paid-use setting of any of ps is present.
 func CheckPaidUse(ps []Provider, getenv func(string) string) error {

@@ -28,6 +28,7 @@ type Request struct {
 
 	taken         []string // notes the current job's prompts used; put back if the run hits the usage limit
 	limitNotified bool     // the thread was told about the current usage-limit pause
+	holdNotified  bool     // the current hold's "held" event was recorded for this request
 	pending       int      // jobs queued, held or running for this request (guarded by Coordinator.mu)
 	running       bool     // one of them is running now
 	splitting     bool     // an approved split is opening its threads (guarded by Coordinator.mu)
