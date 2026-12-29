@@ -3,6 +3,8 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
 	"strings"
 	"time"
 
@@ -14,8 +16,9 @@ type RunFunc func(ctx context.Context, o claude.Opts) (*claude.Result, error)
 
 // Claude is Claude Code as a provider.
 type Claude struct {
-	run RunFunc
-	now func() time.Time // test hook
+	run    RunFunc
+	now    func() time.Time    // test hook
+	getenv func(string) string // test hook: the environment sign-in values are redacted from
 }
 
 // NewClaude wraps run; nil means claude.Run.
@@ -23,11 +26,17 @@ func NewClaude(run RunFunc) *Claude {
 	if run == nil {
 		run = claude.Run
 	}
-	return &Claude{run: run, now: time.Now}
+	return &Claude{run: run, now: time.Now, getenv: os.Getenv}
 }
 
 // SetClock sets the clock a usage limit's reset is worked out from (tests use a fake one).
 func (p *Claude) SetClock(now func() time.Time) { p.now = now }
+
+// SetEnv sets where the sign-in settings are read from for redaction (tests use a map).
+func (p *Claude) SetEnv(getenv func(string) string) { p.getenv = getenv }
+
+// secretEnv are the settings whose values never appear in a failed run's text or error.
+var secretEnv = []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}
 
 // RunClaude runs Claude Code with o as given, for an engine run that needs Claude-only options (the
 // screenshot judge: an image inline and no tools). It is not a role turn.
@@ -94,12 +103,28 @@ func (p *Claude) Run(ctx context.Context, t Turn) (*Result, error) {
 			return res, nil
 		}
 	}
-	// Only a failed run can be the usage limit, so a summary that mentions it never pauses.
-	if resume, ok := claude.UsageLimit(text, p.now()); ok {
-		return res, &LimitError{Provider: p.Name(), Resume: resume, Err: err}
+	// Never a sign-in value in what the engine logs or posts.
+	text = Redact(text, p.getenv, secretEnv...)
+	if res != nil {
+		res.Text = Redact(res.Text, p.getenv, secretEnv...)
 	}
-	if claude.SignedOut(text) {
-		return res, &SignedOutError{Provider: p.Name(), Display: p.Display(), Err: err}
+	if msg := Redact(err.Error(), p.getenv, secretEnv...); msg != err.Error() {
+		err = errors.New(msg)
+	}
+	if t.Resume != "" && claude.SessionMissing(text) {
+		return res, &SessionMissingError{Provider: p.Name(), Err: err}
+	}
+	// Only a failed run is classified, so a summary that mentions a limit never pauses or holds.
+	switch claude.Classify(text) {
+	case claude.KindLimit:
+		resume, _ := claude.UsageLimit(text, p.now())
+		return res, &LimitError{Provider: p.Name(), Resume: resume, Err: err}
+	case claude.KindSignIn:
+		return res, &HoldError{Provider: p.Name(), Display: p.Display(), Kind: SignIn, Err: err}
+	case claude.KindPlan:
+		return res, &HoldError{Provider: p.Name(), Display: p.Display(), Kind: PlanEnded, Err: err}
+	case claude.KindOutage:
+		return res, &HoldError{Provider: p.Name(), Display: p.Display(), Kind: Outage, Err: err}
 	}
 	return res, err
 }

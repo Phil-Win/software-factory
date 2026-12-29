@@ -97,7 +97,9 @@ func (c *Coordinator) proposeSplit(ctx context.Context, r *Request, why, title s
 	}
 	if t := strings.TrimSpace(title); t != "" && t != r.Title {
 		if err := gh.SetTitle(ctx, r.App.IssueRepo, r.Issue, t); err == nil {
+			c.mu.Lock()
 			r.Title = t
+			c.mu.Unlock()
 			_ = c.log.SetRequestTitle(r.App.IssueRepo, r.Issue, t)
 		}
 	}

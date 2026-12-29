@@ -29,12 +29,27 @@ type Providers struct {
 
 	mu      sync.Mutex
 	limited map[string]time.Time // provider -> when it may be asked again (in memory)
+
+	// Providers that stopped answering (sign-in, plan, outage), saved with the queue (persist.go), and
+	// the retry back-off: the first try after holdFirst, doubling up to holdMax.
+	held               map[string]*providerHold
+	holdFirst, holdMax time.Duration
+}
+
+// providerHold is a held provider: why, since when, how many retries failed and when it's tried next.
+type providerHold struct {
+	Provider string        `json:"provider"`
+	Kind     provider.Kind `json:"kind"`
+	Since    time.Time     `json:"since"`
+	Attempts int           `json:"attempts"` // failed retries since the hold started
+	NextTry  time.Time     `json:"next_try"`
 }
 
 // NewProviders builds the provider layer from the settings and the providers the engine has. It
 // refuses a provider listed for a role it can't serve, naming the role, provider and capability.
 func NewProviders(cfg *config.Config, available ...provider.Provider) (*Providers, error) {
-	p := &Providers{cfg: cfg, byName: map[string]provider.Provider{}, limited: map[string]time.Time{}}
+	p := &Providers{cfg: cfg, byName: map[string]provider.Provider{}, limited: map[string]time.Time{},
+		held: map[string]*providerHold{}, holdFirst: 10 * time.Minute, holdMax: 6 * time.Hour}
 	have := map[string]provider.Provider{}
 	for _, a := range available {
 		have[a.Name()] = a
@@ -135,6 +150,102 @@ func (p *Providers) setLimited(name string, until time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.limited[name] = until
+}
+
+// setHoldBackoff sets the retry interval's start and ceiling (tests).
+func (p *Providers) setHoldBackoff(first, max time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.holdFirst, p.holdMax = first, max
+}
+
+// holdInterval is the wait before the next try after attempts failed retries. Callers hold p.mu.
+func (p *Providers) holdInterval(attempts int) time.Duration {
+	d := p.holdFirst
+	for i := 0; i < attempts && d < p.holdMax; i++ {
+		d *= 2
+	}
+	return min(d, p.holdMax)
+}
+
+// heldUntil returns a held provider's next try while it is still ahead (zero: not held, or its try is
+// due and it may be asked now).
+func (p *Providers) heldUntil(name string, now time.Time) time.Time {
+	if p == nil {
+		return time.Time{}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	h := p.held[name]
+	if h == nil || !h.NextTry.After(now) {
+		return time.Time{}
+	}
+	return h.NextTry
+}
+
+// markHeld records that name failed with kind: a new hold, or a failed retry of one, which moves the
+// next try out. notify is true when the hold is new or its kind changed (it is announced then).
+func (p *Providers) markHeld(name string, kind provider.Kind, now time.Time) (h providerHold, notify bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	cur := p.held[name]
+	if cur == nil {
+		cur = &providerHold{Provider: name, Kind: kind, Since: now, NextTry: now.Add(p.holdInterval(0))}
+		p.held[name] = cur
+		return *cur, true
+	}
+	cur.Attempts++
+	cur.NextTry = now.Add(p.holdInterval(cur.Attempts))
+	notify = cur.Kind != kind
+	cur.Kind = kind
+	return *cur, notify
+}
+
+// clearHold ends name's hold and returns what it was.
+func (p *Providers) clearHold(name string) (providerHold, bool) {
+	if p == nil {
+		return providerHold{}, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	h := p.held[name]
+	if h == nil {
+		return providerHold{}, false
+	}
+	delete(p.held, name)
+	return *h, true
+}
+
+// holds lists the held providers, claude first, then by name.
+func (p *Providers) holds() []providerHold {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var names []string
+	for n := range p.held {
+		names = append(names, n)
+	}
+	sortProviders(names)
+	out := make([]providerHold, 0, len(names))
+	for _, n := range names {
+		out = append(out, *p.held[n])
+	}
+	return out
+}
+
+// restoreHolds puts saved holds back (on start).
+func (p *Providers) restoreHolds(hs []providerHold) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, h := range hs {
+		h := h
+		p.held[h.Provider] = &h
+	}
 }
 
 // display is a provider's name in messages ("Claude" for an unknown one: today's wording).

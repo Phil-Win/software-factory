@@ -1007,3 +1007,43 @@ func TestRunningDocsCoverRewriteChecks(t *testing.T) {
 		}
 	}
 }
+
+// R17: a hold (here a refused sign-in) in the rewrite run waits for the retry like a limit does, then
+// carries on; no failure is reported and nothing is posted.
+func TestRewriteWaitsOutAHold(t *testing.T) {
+	e := newRW(t)
+	e.seed(8, legacyOne, runlog.CheckPending)
+	e.seed(9, legacyOne, runlog.CheckPending)
+	hit := false
+	e.answer = func(key string, o claude.Opts) (*claude.Result, error) {
+		if key == "t-8" && !hit {
+			hit = true
+			return &claude.Result{IsError: true, Result: "Please run /login"}, fmt.Errorf("claude run ended with an error (subtype success): Please run /login")
+		}
+		return defaultAnswer(key, o)
+	}
+	var mu sync.Mutex
+	var waited []time.Duration
+	e.c.after = func(d time.Duration) <-chan time.Time {
+		mu.Lock()
+		waited = append(waited, d)
+		mu.Unlock()
+		e.clk.set(e.clk.now().Add(d)) // the retry is due when the wait ends
+		ch := make(chan time.Time, 1)
+		ch <- time.Now()
+		return ch
+	}
+	out := e.rewrite(false)
+	if len(waited) != 1 || waited[0] != 10*time.Minute {
+		t.Errorf("waits = %v, want [10m]", waited)
+	}
+	if got := e.runs(); fmt.Sprint(got) != "[t-9 t-8 t-8]" {
+		t.Errorf("runs = %v: the hold should repeat the same request and keep the earlier one", got)
+	}
+	if has(out, "the run failed") || has(out, "failed") {
+		t.Errorf("a hold isn't a failure:\n%s", out)
+	}
+	if p := e.fs.snapshot(); len(p) != 0 {
+		t.Errorf("posts: %v", p)
+	}
+}

@@ -498,7 +498,7 @@ func (c *Coordinator) rewriteSystem(app *config.App, m runlog.MergedRequest) str
 }
 
 // rewriteRun runs the analyst once for m, read-only and in a fresh session, after the factory is clear.
-// It waits out the usage limit and tries again. reason says why the run failed; err is only ctx's.
+// It waits out the usage limit or a hold and tries again. reason says why the run failed; err is only ctx's.
 func (c *Coordinator) rewriteRun(ctx context.Context, m runlog.MergedRequest, app *config.App, dir, prompt string, rep *rewriteReport) (*rewriteOut, string, error) {
 	for {
 		if err := c.rewriteWaitClear(ctx); err != nil {
@@ -527,6 +527,17 @@ func (c *Coordinator) rewriteRun(ctx context.Context, m runlog.MergedRequest, ap
 			c.prov.setLimited(le.Provider, time.Time{}) // waited out: ask it again
 			continue
 		}
+		var he *provider.HoldError
+		if errors.As(err, &he) {
+			// Held (sign-in, plan, outage): wait for its next try, which the next turn makes.
+			log.Printf("%s: %s is held (%s); trying again at %s", mergedKey(m), c.prov.display(he.Provider), he.Kind.Text(), he.NextTry.Format(time.RFC3339))
+			select {
+			case <-ctx.Done():
+				return nil, "", ctx.Err()
+			case <-c.after(he.NextTry.Sub(c.now())):
+			}
+			continue
+		}
 		log.Printf("%s: rewrite run: %v", mergedKey(m), err)
 		return nil, "the run failed: " + firstLine(err.Error()), nil
 	}
@@ -539,12 +550,16 @@ func (c *Coordinator) rewriteWaitClear(ctx context.Context) error {
 	for {
 		st := c.loadState()
 		paused := !st.PausedUntil.IsZero() && st.PausedUntil.After(c.now())
-		if len(st.Jobs) == 0 && !paused {
+		held := !st.HeldUntil.IsZero() && st.HeldUntil.After(c.now())
+		if len(st.Jobs) == 0 && !paused && !held {
 			return nil
 		}
 		msg := fmt.Sprintf("waiting: %s running or queued", plural(len(st.Jobs), "factory job"))
 		if paused {
 			msg += ", factory paused until " + st.PausedUntil.Format(time.RFC3339)
+		}
+		if held {
+			msg += ", factory held until " + st.HeldUntil.Format(time.RFC3339)
 		}
 		if msg != said {
 			log.Print(msg)

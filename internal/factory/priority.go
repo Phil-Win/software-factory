@@ -3,6 +3,7 @@ package factory
 import (
 	"context"
 	"fmt"
+	"github.com/Phil-Win/software-factory/internal/provider"
 	"log"
 	"regexp"
 	"slices"
@@ -164,7 +165,7 @@ func (c *Coordinator) firstJobs() map[*Request]int64 {
 // `next` mark it carries is used up.
 func (c *Coordinator) pick() (job, bool) {
 	c.mu.Lock()
-	if !c.pausedUntil.IsZero() || len(c.queue) == 0 {
+	if !c.pausedUntil.IsZero() || !c.heldUntil.IsZero() || len(c.queue) == 0 {
 		c.mu.Unlock()
 		return job{}, false
 	}
@@ -228,6 +229,9 @@ func (c *Coordinator) setNext(ctx context.Context, r *Request, ts string) string
 		if !until.IsZero() {
 			msg = fmt.Sprintf(":arrow_up: Moved up: this request's next step (%s) runs first when the factory resumes after the %s usage limit, at %s.",
 				jobKindName(j.kind), c.limitName(), c.resumesAt(until))
+		} else if hu, why, held := c.heldGate(); held {
+			msg = fmt.Sprintf(":arrow_up: Moved up: this request's next step (%s) runs first when the factory carries on (%s; next try at %s).",
+				jobKindName(j.kind), why, c.resumesAt(hu))
 		}
 		c.say(ctx, r, "", msg)
 		return "queued"
@@ -301,6 +305,8 @@ type queueSnap struct {
 	pausedUntil time.Time
 	pausedBy    string
 	resumes     string
+	held        string // "Claude sign-in expired or refused; next try at …" while held
+	heldKind    provider.Kind
 }
 
 func queueText(s queueSnap) string {
@@ -314,12 +320,17 @@ func queueText(s queueSnap) string {
 	b.WriteString("*Queued*, in the order they run")
 	if !s.pausedUntil.IsZero() {
 		fmt.Fprintf(&b, " (paused for the %s usage limit; resumes at %s)", s.pausedBy, s.resumes)
+	} else if s.held != "" {
+		fmt.Fprintf(&b, " (held: %s)", s.held)
 	}
 	b.WriteString(":\n")
 	if len(s.queued) == 0 {
 		b.WriteString("none\n")
 	}
 	for i, q := range s.queued {
+		if s.held != "" && s.pausedUntil.IsZero() {
+			q += ", held: " + string(s.heldKind)
+		}
 		fmt.Fprintf(&b, "%d. %s\n", i+1, q)
 	}
 	b.WriteString("*Waiting for other requests:*\n")
@@ -369,6 +380,7 @@ func (c *Coordinator) postQueue(channel, ts string) {
 		}
 	}
 	until, by := c.pausedUntil, c.pausedBy
+	huntil, hby, hkind := c.heldUntil, c.heldBy, c.heldKind
 	c.mu.Unlock()
 	if by == "" {
 		by = "Claude"
@@ -378,6 +390,10 @@ func (c *Coordinator) postQueue(channel, ts string) {
 	s := queueSnap{pausedUntil: until, pausedBy: by}
 	if !until.IsZero() {
 		s.resumes = c.resumesAt(until)
+	}
+	if !huntil.IsZero() {
+		s.held = fmt.Sprintf("%s %s; next try at %s", hby, hkind.Text(), c.resumesAt(huntil))
+		s.heldKind = hkind
 	}
 	if running != nil {
 		s.running = fmt.Sprintf("%s: %s", c.reqLink(ctx, running.req), jobKindName(running.kind))

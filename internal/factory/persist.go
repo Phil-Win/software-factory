@@ -25,9 +25,15 @@ type savedJob struct {
 }
 
 type savedState struct {
-	PausedUntil time.Time           `json:"paused_until,omitzero"`
-	Jobs        []savedJob          `json:"jobs"`
-	Notes       map[string][]string `json:"notes,omitempty"`
+	PausedUntil time.Time `json:"paused_until,omitzero"`
+
+	// The hold (hold.go): the held providers and the next try queued jobs wait for. A file without
+	// them loads as no hold.
+	Holds     []providerHold `json:"holds,omitempty"`
+	HeldUntil time.Time      `json:"held_until,omitzero"`
+
+	Jobs  []savedJob          `json:"jobs"`
+	Notes map[string][]string `json:"notes,omitempty"`
 
 	Waits map[string]*waitState `json:"waits,omitempty"` // requests waiting for others (waits.go)
 
@@ -55,7 +61,7 @@ func (c *Coordinator) stateFile() string { return filepath.Join(c.cfg.DataDir, "
 // persist saves the current queue. Callers must not hold c.mu.
 func (c *Coordinator) persist() {
 	c.mu.Lock()
-	st := savedState{PausedUntil: c.pausedUntil, Notes: map[string][]string{}, Waits: map[string]*waitState{}, Requests: map[string]savedRequest{},
+	st := savedState{PausedUntil: c.pausedUntil, HeldUntil: c.heldUntil, Notes: map[string][]string{}, Waits: map[string]*waitState{}, Requests: map[string]savedRequest{},
 		Order: []int64{}, Levels: map[string]string{}}
 	for _, j := range c.ordered() {
 		st.Order = append(st.Order, j.id)
@@ -79,6 +85,7 @@ func (c *Coordinator) persist() {
 		}
 	}
 	c.mu.Unlock()
+	st.Holds = c.prov.holds()
 
 	b, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
@@ -162,6 +169,18 @@ func (c *Coordinator) restore(st savedState) {
 		c.pausedUntil = st.PausedUntil
 		c.pauseSeq++
 	}
+	c.prov.restoreHolds(st.Holds)
+	if !st.HeldUntil.IsZero() && len(st.Jobs) > 0 {
+		c.heldUntil = st.HeldUntil
+		if now := c.now(); c.heldUntil.Before(now) {
+			c.heldUntil = now // its try is due: it runs at once
+		}
+		for _, h := range st.Holds {
+			c.heldBy, c.heldKind = c.prov.display(h.Provider), h.Kind
+			break
+		}
+		c.holdSeq++
+	}
 	var rerun []*Request
 	for _, s := range st.Jobs {
 		r := byKey[s.Key]
@@ -182,7 +201,7 @@ func (c *Coordinator) restore(st savedState) {
 	c.mu.Unlock()
 	c.signal()
 	if n := len(st.Jobs); n > 0 {
-		log.Printf("restored %d saved job(s); paused=%t", n, paused)
+		log.Printf("restored %d saved job(s); paused=%t, held=%t", n, paused, !c.heldUntil.IsZero())
 	}
 	for _, r := range rerun {
 		c.say(c.ctx, r, "", "The factory restarted during this step. It runs again from where the work stands; nothing to do.")

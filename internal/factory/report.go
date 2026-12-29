@@ -56,6 +56,8 @@ func (c *Coordinator) statusReport(ctx context.Context, days int) string {
 	}
 	until, paused := c.pausedUntil, !c.pausedUntil.IsZero()
 	pausedBy := c.pausedBy
+	held, heldKind := !c.heldUntil.IsZero(), c.heldKind
+	queued := len(c.queue)
 	if pausedBy == "" {
 		pausedBy = "Claude"
 	}
@@ -63,17 +65,18 @@ func (c *Coordinator) statusReport(ctx context.Context, days int) string {
 		stage            string
 		pending, running bool
 		wait             *waitState
+		title            string
 	}
 	snaps := map[*Request]snap{}
 	for _, r := range open {
-		snaps[r] = snap{r.Stage, r.pending > 0, r.running, r.wait}
+		snaps[r] = snap{r.Stage, r.pending > 0, r.running, r.wait, r.Title}
 	}
 	c.mu.Unlock()
 
 	var waiting, working, later, shipped []reportItem
 	for _, r := range open {
 		s := snaps[r]
-		it := reportItem{app: r.App.Name, title: r.Title, thread: c.slack.Permalink(ctx, r.Channel, r.ThreadTS), issue: r.IssueURL, prs: r.PRs}
+		it := reportItem{app: r.App.Name, title: s.title, thread: c.slack.Permalink(ctx, r.Channel, r.ThreadTS), issue: r.IssueURL, prs: r.PRs}
 		switch {
 		case s.running:
 			it.what = map[string]string{"requirements": "the business analyst is on it", "build": "building",
@@ -84,6 +87,9 @@ func (c *Coordinator) statusReport(ctx context.Context, days int) string {
 			working = append(working, it)
 		case s.pending && paused:
 			it.what = "waiting for the " + pausedBy + " usage limit (resumes " + until.In(loc).Format("Jan 2 15:04 MST") + ")"
+			working = append(working, it)
+		case s.pending && held:
+			it.what = "held: " + string(heldKind)
 			working = append(working, it)
 		case s.pending:
 			it.what = "queued"
@@ -142,6 +148,13 @@ func (c *Coordinator) statusReport(ctx context.Context, days int) string {
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "*Factory status* · %s · %s\n", c.cfg.Suite, now.In(loc).Format("Mon Jan 2 15:04 MST"))
+	if hs := c.prov.holds(); len(hs) > 0 {
+		b.WriteString("\n*Held*\n")
+		for _, h := range hs {
+			fmt.Fprintf(&b, "• %s: %s, %s held, since %s, next try %s\n", c.prov.display(h.Provider), h.Kind.Text(), plural(queued, "job"),
+				h.Since.In(loc).Format("Jan 2 15:04 MST"), h.NextTry.In(loc).Format("Jan 2 15:04 MST"))
+		}
+	}
 	section := func(head, empty string, items []reportItem, line func(reportItem) string) {
 		fmt.Fprintf(&b, "\n*%s (%d)*\n", head, len(items))
 		if len(items) == 0 {
