@@ -22,8 +22,8 @@ func Markdown(l *Ledger) string {
 	b.WriteString("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	for i := len(l.Months) - 1; i >= 0; i-- {
 		m := l.Months[i]
-		fmt.Fprintf(&b, "| %s | %d | %.1f | %s | %s | $%.2f | %s | %.0f%% | %s | %s | %s |\n",
-			m.Month, m.Merged, m.DeliveredHours, minutes(m.Spend.ModelMinutes), human(m.Spend.Tokens.Output), m.Spend.APIUSD,
+		fmt.Fprintf(&b, "| %s | %d | %.1f | %s | %s | %s | %s | %.0f%% | %s | %s | %s |\n",
+			m.Month, m.Merged, m.DeliveredHours, minutes(m.Spend.ModelMinutes), human(m.Spend.Tokens.Output), usd(m.Spend),
 			optUSD(m.USDPerHour), m.ReworkShare*100, optPct(m.FirstPassRate), optHours(m.MedianLeadHours), optInt(m.OwnerTouches))
 	}
 
@@ -51,9 +51,9 @@ func Markdown(l *Ledger) string {
 			b.WriteString("| Merged | App | Request | Kind | Est. hours | Runs | Output tokens | API-equiv. | Fix rounds | Revisions | Lead time |\n")
 			b.WriteString("| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %.1f | %d | %s | $%.2f | %d | %d | %s |\n",
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %.1f | %d | %s | %s | %d | %d | %s |\n",
 			short(r.MergedAt), r.App, name(r), dash(r.Kind), r.DeliveredHours, r.Spend.Runs, human(r.Spend.Tokens.Output),
-			r.Spend.APIUSD, r.FixRounds, r.Revisions, optHours(r.LeadHours))
+			usd(r.Spend), r.FixRounds, r.Revisions, optHours(r.LeadHours))
 	}
 	if len(merged) == 0 {
 		b.WriteString("\nNothing merged yet.\n")
@@ -62,19 +62,19 @@ func Markdown(l *Ledger) string {
 	if len(split) > 0 {
 		b.WriteString("\n## Split into separate requests\n\n| Opened | App | Request | Runs | API-equiv. |\n| --- | --- | --- | ---: | ---: |\n")
 		for _, r := range split {
-			fmt.Fprintf(&b, "| %s | %s | %s | %d | $%.2f |\n", short(r.CreatedAt), r.App, name(r), r.Spend.Runs, r.Spend.APIUSD)
+			fmt.Fprintf(&b, "| %s | %s | %s | %d | %s |\n", short(r.CreatedAt), r.App, name(r), r.Spend.Runs, usd(r.Spend))
 		}
 	}
 	if len(closed) > 0 {
 		b.WriteString("\n## Closed without merging\n\n| Opened | App | Request | Runs | API-equiv. |\n| --- | --- | --- | ---: | ---: |\n")
 		for _, r := range closed {
-			fmt.Fprintf(&b, "| %s | %s | %s | %d | $%.2f |\n", short(r.CreatedAt), r.App, name(r), r.Spend.Runs, r.Spend.APIUSD)
+			fmt.Fprintf(&b, "| %s | %s | %s | %d | %s |\n", short(r.CreatedAt), r.App, name(r), r.Spend.Runs, usd(r.Spend))
 		}
 	}
 	if len(open) > 0 {
 		b.WriteString("\n## Open\n\n| Opened | App | Request | Kind | Runs | API-equiv. so far |\n| --- | --- | --- | --- | ---: | ---: |\n")
 		for _, r := range open {
-			fmt.Fprintf(&b, "| %s | %s | %s | %s | %d | $%.2f |\n", short(r.CreatedAt), r.App, name(r), dash(r.Kind), r.Spend.Runs, r.Spend.APIUSD)
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %d | %s |\n", short(r.CreatedAt), r.App, name(r), dash(r.Kind), r.Spend.Runs, usd(r.Spend))
 		}
 	}
 	return b.String()
@@ -152,4 +152,13 @@ func optInt(v *int) string {
 		return "–"
 	}
 	return fmt.Sprint(*v)
+}
+
+// usd is a spend's API-equivalent cell: dollars, plus how many runs had no price when there are some.
+func usd(s Spend) string {
+	v := fmt.Sprintf("$%.2f", s.APIUSD)
+	if s.UnpricedRuns > 0 {
+		v += fmt.Sprintf(" + %d tokens-only", s.UnpricedRuns)
+	}
+	return v
 }

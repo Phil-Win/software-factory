@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -17,16 +19,21 @@ import (
 )
 
 type Config struct {
-	Suite             string            `yaml:"suite"`
-	Owners            []string          `yaml:"owners"`      // Slack member IDs that may start requests and pass gates
-	LogChannel        Channel           `yaml:"log_channel"` // start, stop, errors
-	DataDir           string            `yaml:"data_dir"`    // SQLite run log, per-request worktrees
-	ReposDir          string            `yaml:"repos_dir"`   // clones: origin = fork, upstream = upstream
-	RulesFile         string            `yaml:"rules_file"`  // suite-wide rules appended to every role; relative to this file
-	Models            map[string]string `yaml:"models"`      // optional role -> model
-	MaxFixRounds      int               `yaml:"max_fix_rounds"`
-	PollMinutes       int               `yaml:"poll_minutes"` // how often to check open PRs
-	RunTimeoutMinutes int               `yaml:"run_timeout_minutes"`
+	Suite      string            `yaml:"suite"`
+	Owners     []string          `yaml:"owners"`      // Slack member IDs that may start requests and pass gates
+	LogChannel Channel           `yaml:"log_channel"` // start, stop, errors
+	DataDir    string            `yaml:"data_dir"`    // SQLite run log, per-request worktrees
+	ReposDir   string            `yaml:"repos_dir"`   // clones: origin = fork, upstream = upstream
+	RulesFile  string            `yaml:"rules_file"`  // suite-wide rules appended to every role; relative to this file
+	Models     map[string]string `yaml:"models"`      // optional role -> model
+	// Providers, optional: the providers turned on besides claude, which is always on.
+	Providers []string `yaml:"providers"`
+	// RoleProviders, optional: per role, the providers to use in order, each with its model. The first
+	// usable entry runs a turn; a role without a list runs on claude with its model from models.
+	RoleProviders     map[string][]ProviderEntry `yaml:"role_providers"`
+	MaxFixRounds      int                        `yaml:"max_fix_rounds"`
+	PollMinutes       int                        `yaml:"poll_minutes"` // how often to check open PRs
+	RunTimeoutMinutes int                        `yaml:"run_timeout_minutes"`
 	// FreshSessionAfterMinutes: the engineer starts a new session, catching up from the files,
 	// instead of resuming one idle this long. Claude's prompt cache lasts an hour, so resuming
 	// later writes the whole conversation to the cache again. Default 60; negative: always resume.
@@ -82,6 +89,68 @@ func (a *AutoChecks) LivePoll() time.Duration {
 		return 3 * time.Minute
 	}
 	return time.Duration(a.LivePollMinutes) * time.Minute
+}
+
+// ProviderEntry is one entry in a role's provider list.
+type ProviderEntry struct {
+	Provider string `yaml:"provider"`
+	Model    string `yaml:"model"`
+}
+
+// ProviderRoles are the roles role_providers may name.
+var ProviderRoles = []string{"business-analyst", "engineer", "e2e-tester"}
+
+// Entries returns a role's provider list: role_providers when it has one, else claude with the
+// role's model from models.
+func (c *Config) Entries(role string) []ProviderEntry {
+	if l := c.RoleProviders[role]; len(l) > 0 {
+		return l
+	}
+	return []ProviderEntry{{Provider: "claude", Model: c.Models[role]}}
+}
+
+// ProviderOn reports whether a provider is turned on: claude always, others when in providers.
+func (c *Config) ProviderOn(name string) bool {
+	return name == "claude" || slices.Contains(c.Providers, name)
+}
+
+// Notes are start-up notes about the settings: a role named in both models and role_providers.
+func (c *Config) Notes() []string {
+	var out []string
+	for _, role := range ProviderRoles {
+		if _, ok := c.Models[role]; ok && len(c.RoleProviders[role]) > 0 {
+			out = append(out, fmt.Sprintf("role %s: role_providers is used; models.%s is ignored", role, role))
+		}
+	}
+	return out
+}
+
+func (c *Config) validateProviders() []string {
+	var errs []string
+	roles := make([]string, 0, len(c.RoleProviders))
+	for r := range c.RoleProviders {
+		roles = append(roles, r)
+	}
+	sort.Strings(roles)
+	for _, role := range roles {
+		if !slices.Contains(ProviderRoles, role) {
+			errs = append(errs, fmt.Sprintf("role_providers: unknown role %q (roles: %s)", role, strings.Join(ProviderRoles, ", ")))
+			continue
+		}
+		seen := map[string]bool{}
+		for _, e := range c.RoleProviders[role] {
+			switch {
+			case strings.TrimSpace(e.Provider) == "":
+				errs = append(errs, fmt.Sprintf("role_providers.%s: an entry has no provider", role))
+			case !c.ProviderOn(e.Provider):
+				errs = append(errs, fmt.Sprintf("role_providers.%s: provider %q is not in providers", role, e.Provider))
+			case seen[e.Provider]:
+				errs = append(errs, fmt.Sprintf("role_providers.%s: provider %q is listed twice (one account per provider)", role, e.Provider))
+			}
+			seen[e.Provider] = true
+		}
+	}
+	return errs
 }
 
 // DefaultStepOwners are the step owner names of a suite that sets none.
@@ -392,6 +461,7 @@ func (c *Config) validate() error {
 			errs = append(errs, "auto_checks: live_poll_minutes must not be negative")
 		}
 	}
+	errs = append(errs, c.validateProviders()...)
 	if c.DataAccess != nil {
 		errs = append(errs, c.DataAccess.validate()...)
 	}

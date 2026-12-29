@@ -240,6 +240,50 @@ Any other failure blocks as before.
 - A restart keeps the pause and the queue: every waiting job, the resume time and Phil's notes are saved
   to `<data_dir>/state/queue.json` and restored on start (see *Restarts*).
 
+### Providers (`providers`, `role_providers`)
+
+A provider is the tool that runs a role's turns. The engine has one real provider today, `claude`
+(Claude Code), and it is always on. Two optional settings choose others once the engine has them:
+
+```yaml
+providers: [claude, other]   # providers turned on besides claude
+role_providers:              # per role, in order; a role without a list uses claude and models.<role>
+  engineer:
+    - {provider: claude, model: some-model}
+    - {provider: other, model: another-model}
+```
+
+- **Without them** nothing changes: every role runs on Claude with its model from `models`. With both
+  `models` and `role_providers` naming a role, the list wins and a note is logged at start-up.
+- **What each role needs** is fixed in the engine. The business analyst needs enforced read-only,
+  answers in a set format and resumed sessions (plus the data tools when `data_access` applies, and
+  images when Phil attached one). The engineer and the tester need file editing, answers in a set format
+  and resumed sessions. A provider listed for a role it can't serve stops start-up with a message naming
+  the role, the provider and what it lacks. A provider lacking only images or the data tools is skipped
+  for the steps that need them.
+- **Fallback:** the first usable entry runs the turn. The next one is used only when an earlier one is at
+  its usage limit, its sign-in stopped working, or it lacks what the step needs. Each provider is used
+  with its one account: the same provider can't be listed twice for a role, and the engine never
+  switches accounts.
+- **All at their limit:** the factory pauses until the earliest reset (see *Claude usage limit*); the
+  posts name the provider. It never goes past a plan's allowance and never uses a pay-per-use route.
+- **Sign-in stopped working:** the log channel says which provider needs a manual sign-in. If no other
+  entry can take the turn, the step stops and asks for `retry` once someone has signed in again by hand.
+  The engine never reads, copies or moves a sign-in.
+- **pay-per-use guard:** each provider names the environment settings that would bill it per use. The
+  factory and `factory rewrite-checks` refuse to start while one is set for a provider that is on (for
+  Claude, `ANTHROPIC_API_KEY`). A setting for a provider that is off is ignored. A flat-price plan's
+  token is not refused.
+- **Format check:** after every turn the engine checks the answer against the step's schema itself. If
+  it doesn't fit, the same provider is asked once more (in the same session), and the step fails if the
+  second answer doesn't fit either. Both runs are in the run log (`format_retry` 1 on the second).
+- **Sessions** resume only on the provider that made them. A turn that goes to another provider starts a
+  fresh session (the engineer gets the catch-up hand-off).
+- **Cost:** a provider that can't say what a run would cost at API prices records tokens and no
+  dollars; messages and the ledger count those runs in tokens only.
+- **PR and commit text** name the providers that worked on the request (for Claude, the usual
+  footer and co-author trailer).
+
 Work products go in the PR: `docs/changes/<date>-<slug>/requirements.md`, `spec.md`, `tests.md`.
 
 ## After merging
@@ -603,7 +647,7 @@ sudo -u <linux-user> bash -c 'cd /opt/software-factory && set -a && . /etc/softw
 
 | Table | One row per |
 | --- | --- |
-| `runs` | Role run: tokens (input, output, cache), API-equivalent cost, duration, turns, permission denials, errors. `cost_usd` is the run's own cost: claude reports a resumed session's total so far, and the log keeps the increase (logs from before this were rewritten once on open, `PRAGMA user_version` 1). `models` lists every model the session has used so far |
+| `runs` | Role run: provider, tokens (input, output, cache), API-equivalent cost (NULL for a provider that can't price runs), duration, turns, permission denials, errors, `format_retry` (1 for the one retry after an answer that didn't fit its format). `cost_usd` is the run's own cost: claude reports a resumed session's total so far, and the log keeps the increase (logs from before this were rewritten once on open, `PRAGMA user_version` 1). `models` lists every model the session has used so far |
 | `requests` | Request: title, kind (feature / fix / rework / chore, set by the business analyst), the up-front estimate (locked at approval), when it was opened, approved, first PR'd and merged |
 | `events` | Time someone acted on a request (actor `owner`: request, answer, approve, changes, note, review, retry, check_works, check_wrong) and what the factory did (actor `factory`: each `stage:<stage>` change, `usage-limit` when a run of the request hit the Claude usage limit, `resume` when its job ran again; and from `factory rewrite-checks`, `steps-rewritten`, `steps-not-needed` or `steps-folded` once a waiting check was rewritten). Kind and time only, never message text. Factory events never count as owner touches or retries |
 | `checklists` | Request: the steps for checking it live, its thread, and where that stands (`pending`, `works`, `wrong`, `fixing` with the fix's issue). Unlike the rest, these rows are updated |
@@ -611,7 +655,7 @@ sudo -u <linux-user> bash -c 'cd /opt/software-factory && set -a && . /etc/softw
 | `routing` | Request that agreed web addresses (with `base_domain` set): the routing block as JSON and when its hand-off was posted, so it's posted once. Updated by the final check |
 | `estimates` | Request: the business analyst's post-build estimate, made with the diff in view |
 | `checks` | Check round |
-| `prs`, `sessions` | Bookkeeping |
+| `prs`, `sessions` | Bookkeeping (`sessions.provider`: the provider that made the session; older rows read `claude`) |
 
 Append-only; never delete it. It's the history the ledger is built from.
 

@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Phil-Win/software-factory/internal/claude"
 	"github.com/Phil-Win/software-factory/internal/config"
 	"github.com/Phil-Win/software-factory/internal/gh"
+	"github.com/Phil-Win/software-factory/internal/provider"
 	"github.com/Phil-Win/software-factory/internal/runlog"
 	"github.com/Phil-Win/software-factory/internal/slackbot"
 )
@@ -504,14 +504,9 @@ func (c *Coordinator) rewriteRun(ctx context.Context, m runlog.MergedRequest, ap
 		if err := c.rewriteWaitClear(ctx); err != nil {
 			return nil, "", err
 		}
-		o := claude.Opts{Dir: dir, Prompt: prompt, SystemPrompt: c.rewriteSystem(app, m), Model: c.cfg.Model(RoleBA),
-			Mode: "dontAsk", AllowedTools: baTools, Schema: schemaRewriteChecks,
-			Timeout: time.Duration(c.cfg.RunTimeoutMinutes) * time.Minute}
 		rep.runs++
-		res, err := c.run(ctx, o)
-		if lerr := c.log.Run(app.Key, m.IssueRepo, m.Issue, RoleBA, "rewrite-checks", res, err); lerr != nil {
-			log.Printf("runlog: %v", lerr)
-		}
+		res, err := c.turn(ctx, turnReq{appKey: app.Key, issueRepo: m.IssueRepo, issue: m.Issue, role: RoleBA, step: "rewrite-checks",
+			prompt: prompt, schema: schemaRewriteChecks, system: c.rewriteSystem(app, m), dir: dir, readOnly: true, tools: baTools})
 		if ctx.Err() != nil {
 			return nil, "", ctx.Err()
 		}
@@ -521,17 +516,15 @@ func (c *Coordinator) rewriteRun(ctx context.Context, m runlog.MergedRequest, ap
 				return &out, "", nil
 			}
 		}
-		text := err.Error()
-		if res != nil {
-			text = res.Result + "\n" + text
-		}
-		if resume, ok := claude.UsageLimit(text, c.now()); ok {
-			log.Printf("%s: Claude usage limit reached; carrying on at %s", mergedKey(m), resume.Format(time.RFC3339))
+		var le *provider.LimitError
+		if errors.As(err, &le) {
+			log.Printf("%s: %s usage limit reached; carrying on at %s", mergedKey(m), c.prov.display(le.Provider), le.Resume.Format(time.RFC3339))
 			select {
 			case <-ctx.Done():
 				return nil, "", ctx.Err()
-			case <-c.after(resume.Sub(c.now())):
+			case <-c.after(le.Resume.Sub(c.now())):
 			}
+			c.prov.setLimited(le.Provider, time.Time{}) // waited out: ask it again
 			continue
 		}
 		log.Printf("%s: rewrite run: %v", mergedKey(m), err)

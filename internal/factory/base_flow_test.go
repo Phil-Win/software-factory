@@ -99,7 +99,7 @@ func TestRequestOnDevelopBase(t *testing.T) {
 	fs := &fakeSlack{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	c := New(ctx, cfg, fs, rl, run, map[string]string{RoleBA: "ba", RoleEngineer: "eng", RoleTester: "test"}, "rules")
+	c := New(ctx, cfg, fs, rl, claudeOnly(t, cfg, run), map[string]string{RoleBA: "ba", RoleEngineer: "eng", RoleTester: "test"}, "rules")
 	done := make(chan struct{})
 	go func() { defer close(done); c.Run(ctx) }()
 	defer func() { cancel(); <-done }() // stop it before the temp dirs go

@@ -103,10 +103,34 @@ var sessionSeq atomic.Int64
 
 func result(role string, v any) *claude.Result {
 	b, _ := json.Marshal(v)
+	b = withSplitAfter(b)
 	// A session per fake run: claude reports a session's cost so far, and the run log keeps the
 	// difference, so each fake run's TotalCostUSD stays that run's own cost.
 	return &claude.Result{SessionID: fmt.Sprintf("s-%s-%d", role, sessionSeq.Add(1)), StructuredOutput: b, NumTurns: 1, Usage: claude.Usage{OutputTokens: 100},
 		TotalCostUSD: 0.5, Started: time.Now(), Ended: time.Now()}
+}
+
+// withSplitAfter puts "after" back on each split feature: the schema requires it, and a real
+// structured answer always has it, but splitFeature's omitempty drops an empty list.
+func withSplitAfter(b []byte) []byte {
+	var m map[string]any
+	if json.Unmarshal(b, &m) != nil {
+		return b
+	}
+	fs, ok := m["features"].([]any)
+	if !ok {
+		return b
+	}
+	for _, f := range fs {
+		if f, ok := f.(map[string]any); ok && f["after"] == nil {
+			f["after"] = []any{}
+		}
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		return b
+	}
+	return out
 }
 
 func TestRequestToMerge(t *testing.T) {
@@ -172,7 +196,7 @@ func TestRequestToMerge(t *testing.T) {
 	fs := &fakeSlack{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	c := New(ctx, cfg, fs, rl, run, map[string]string{RoleBA: "ba", RoleEngineer: "eng", RoleTester: "test"}, "rules")
+	c := New(ctx, cfg, fs, rl, claudeOnly(t, cfg, run), map[string]string{RoleBA: "ba", RoleEngineer: "eng", RoleTester: "test"}, "rules")
 	done := make(chan struct{})
 	go func() { defer close(done); c.Run(ctx) }()
 	defer func() { cancel(); <-done }() // stop it before the temp dirs go
@@ -316,6 +340,20 @@ func recovered(n int, thread, text, stage string) openIssue {
 
 func newFlow(t *testing.T, open []openIssue, run func(o claude.Opts) (*claude.Result, error)) *flowEnv {
 	t.Helper()
+	return newFlowP(t, open, func(e *flowEnv) *Providers {
+		rec := func(_ context.Context, o claude.Opts) (*claude.Result, error) {
+			e.mu.Lock()
+			e.calls = append(e.calls, runCall{o.Dir, o.Schema, o.Prompt})
+			e.mu.Unlock()
+			return run(o)
+		}
+		return claudeOnly(t, e.cfg, rec)
+	})
+}
+
+// newFlowP is newFlow with the provider layer built by the test (stand-ins, or Claude with a fake run).
+func newFlowP(t *testing.T, open []openIssue, mk func(e *flowEnv) *Providers) *flowEnv {
+	t.Helper()
 	for k, v := range map[string]string{"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"} {
 		t.Setenv(k, v)
 	}
@@ -360,16 +398,13 @@ esac
 	ctx, cancel := context.WithCancel(context.Background())
 	e.ctx, e.cancel = ctx, cancel
 	t.Cleanup(cancel)
-	rec := func(_ context.Context, o claude.Opts) (*claude.Result, error) {
-		e.mu.Lock()
-		e.calls = append(e.calls, runCall{o.Dir, o.Schema, o.Prompt})
-		e.mu.Unlock()
-		return run(o)
-	}
-	e.c = New(ctx, e.cfg, e.fs, rl, rec, map[string]string{RoleBA: "ba", RoleEngineer: "eng", RoleTester: "test"}, "rules")
+	e.c = New(ctx, e.cfg, e.fs, rl, mk(e), map[string]string{RoleBA: "ba", RoleEngineer: "eng", RoleTester: "test"}, "rules")
 	// R18: the pause/resume wait goes through test hooks, so nothing sleeps for real minutes.
 	e.c.now = e.clk.now
 	e.c.after = e.clk.after
+	if cl := e.c.prov.claude(); cl != nil {
+		cl.SetClock(e.clk.now)
+	}
 	return e
 }
 

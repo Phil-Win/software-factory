@@ -18,9 +18,9 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/Phil-Win/software-factory/internal/claude"
 	"github.com/Phil-Win/software-factory/internal/config"
 	"github.com/Phil-Win/software-factory/internal/factory"
+	"github.com/Phil-Win/software-factory/internal/provider"
 	"github.com/Phil-Win/software-factory/internal/runlog"
 	"github.com/Phil-Win/software-factory/internal/slackbot"
 )
@@ -39,10 +39,15 @@ func runRewriteChecks(args []string) error {
 	if os.Geteuid() == 0 {
 		return fmt.Errorf("refusing to run as root: run as the suite's own user (see deploy/install.sh)")
 	}
-	if os.Getenv("ANTHROPIC_API_KEY") != "" {
-		return fmt.Errorf("ANTHROPIC_API_KEY is set: role runs would bill the API instead of the Claude subscription; unset it")
+	// Claude is always on: its pay-per-use refusal comes before the config is read, as it always did.
+	if err := provider.CheckPaidUse([]provider.Provider{provider.NewClaude(nil)}, os.Getenv); err != nil {
+		return err
 	}
 	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	prov, err := startProviders(cfg)
 	if err != nil {
 		return err
 	}
@@ -74,7 +79,7 @@ func runRewriteChecks(args []string) error {
 		return err
 	}
 	defer rl.Close()
-	co := factory.New(ctx, cfg, bot, rl, claude.Run, roles, rules)
+	co := factory.New(ctx, cfg, bot, rl, prov, roles, rules)
 	err = co.RewriteChecks(ctx, os.Stdout, factory.RewriteOpts{Confirm: *confirm})
 	if ctx.Err() != nil {
 		fmt.Println("Stopped. Run it again to carry on; nothing finished is repeated.")

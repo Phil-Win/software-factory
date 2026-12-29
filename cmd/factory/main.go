@@ -26,7 +26,6 @@ import (
 	"syscall"
 	_ "time/tzdata" // the report's timezone works on hosts without zoneinfo
 
-	"github.com/Phil-Win/software-factory/internal/claude"
 	"github.com/Phil-Win/software-factory/internal/config"
 	"github.com/Phil-Win/software-factory/internal/factory"
 	"github.com/Phil-Win/software-factory/internal/gh"
@@ -102,8 +101,9 @@ func run(cfgPath, rolesDir string, checkOnly bool) error {
 		}
 		rules = strings.TrimSpace(string(b))
 	}
-	if os.Getenv("ANTHROPIC_API_KEY") != "" {
-		return fmt.Errorf("ANTHROPIC_API_KEY is set: role runs would bill the API instead of the Claude subscription; unset it")
+	prov, err := startProviders(cfg)
+	if err != nil {
+		return err
 	}
 	appTok, botTok := os.Getenv("SLACK_APP_TOKEN"), os.Getenv("SLACK_BOT_TOKEN")
 	if !strings.HasPrefix(appTok, "xapp-") || !strings.HasPrefix(botTok, "xoxb-") {
@@ -168,7 +168,7 @@ func run(cfgPath, rolesDir string, checkOnly bool) error {
 	}
 	defer rl.Close()
 
-	co := factory.New(ctx, cfg, bot, rl, claude.Run, roles, rules)
+	co := factory.New(ctx, cfg, bot, rl, prov, roles, rules)
 	var names []string
 	for _, a := range cfg.Apps {
 		if a.Enabled {
