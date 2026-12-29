@@ -55,6 +55,10 @@ func (c *Coordinator) statusReport(ctx context.Context, days int) string {
 		}
 	}
 	until, paused := c.pausedUntil, !c.pausedUntil.IsZero()
+	pausedBy := c.pausedBy
+	if pausedBy == "" {
+		pausedBy = "Claude"
+	}
 	type snap struct {
 		stage            string
 		pending, running bool
@@ -79,7 +83,7 @@ func (c *Coordinator) statusReport(ctx context.Context, days int) string {
 			}
 			working = append(working, it)
 		case s.pending && paused:
-			it.what = "waiting for the Claude usage limit (resumes " + until.In(loc).Format("Jan 2 15:04 MST") + ")"
+			it.what = "waiting for the " + pausedBy + " usage limit (resumes " + until.In(loc).Format("Jan 2 15:04 MST") + ")"
 			working = append(working, it)
 		case s.pending:
 			it.what = "queued"

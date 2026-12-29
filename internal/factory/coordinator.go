@@ -5,7 +5,6 @@ package factory
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -17,9 +16,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Phil-Win/software-factory/internal/claude"
 	"github.com/Phil-Win/software-factory/internal/config"
 	"github.com/Phil-Win/software-factory/internal/gh"
+	"github.com/Phil-Win/software-factory/internal/provider"
 	"github.com/Phil-Win/software-factory/internal/runlog"
 	"github.com/Phil-Win/software-factory/internal/slackbot"
 )
@@ -31,9 +30,6 @@ type Slack interface {
 	Permalink(ctx context.Context, channel, ts string) string
 	Errorf(ctx context.Context, channel, format string, args ...any)
 }
-
-// Runner runs one Claude Code turn (claude.Run, or a fake in tests).
-type Runner func(ctx context.Context, o claude.Opts) (*claude.Result, error)
 
 const (
 	actApprove = "approve_requirements"
@@ -63,7 +59,7 @@ type Coordinator struct {
 	cfg   *config.Config
 	slack Slack
 	log   *runlog.Log
-	run   Runner
+	prov  *Providers
 	roles map[string]string
 	rules string
 
@@ -75,6 +71,7 @@ type Coordinator struct {
 	// The usage-limit pause. pausedUntil is zero when not paused; queued jobs wait meanwhile
 	// (guarded by mu).
 	pausedUntil time.Time
+	pausedBy    string // the provider's name in messages
 	pauseSeq    int
 
 	// Request jobs queued and not running, paused or not; ordered() decides their run order
@@ -112,8 +109,8 @@ type Coordinator struct {
 	auto        autoHooks
 }
 
-func New(ctx context.Context, cfg *config.Config, s Slack, l *runlog.Log, run Runner, roles map[string]string, rules string) *Coordinator {
-	return &Coordinator{cfg: cfg, slack: s, log: l, run: run, roles: roles, rules: rules,
+func New(ctx context.Context, cfg *config.Config, s Slack, l *runlog.Log, p *Providers, roles map[string]string, rules string) *Coordinator {
+	return &Coordinator{cfg: cfg, slack: s, log: l, prov: p, roles: roles, rules: rules,
 		ctx: ctx, reqs: map[string]*Request{}, jobs: make(chan job, 200), wake: make(chan struct{}, 1), now: time.Now, after: time.After,
 		cleaning: map[string]bool{}, sweepDone: make(chan struct{}), pressEvery: time.Minute}
 }
@@ -345,6 +342,15 @@ func (c *Coordinator) do(ctx context.Context, j job) {
 		c.pause(ctx, j, le)
 		return
 	}
+	var so *provider.SignedOutError
+	if errors.As(err, &so) && j.req != nil {
+		r := j.req
+		c.slack.Errorf(ctx, c.cfg.LogChannel.ID, "%s %s stopped: %v", r.Key(), j.kind, err)
+		c.say(ctx, r, "", fmt.Sprintf(":octagonal_sign: The %s step stopped: %s's sign-in stopped working. Sign in to %s again by hand, "+
+			"then reply `retry`. The factory never switches accounts.", j.kind, so.Display, so.Display))
+		c.setStage(ctx, r, "blocked")
+		return
+	}
 	if err != nil {
 		r := j.req
 		c.slack.Errorf(ctx, c.cfg.LogChannel.ID, "%s %s failed: %v", r.Key(), j.kind, err)
@@ -522,13 +528,13 @@ func (c *Coordinator) Reply(channel, threadTS, user, ts, text string) {
 		switch {
 		case isRetry && c.waiting(r):
 			// Already held: confirm only (no job, no event; it changes nothing).
-			c.say(ctx, r, "", "Already queued: the factory is paused for the Claude usage limit and resumes at "+c.resumesAt(until)+".")
+			c.say(ctx, r, "", "Already queued: the factory is paused for the "+c.limitName()+" usage limit and resumes at "+c.resumesAt(until)+".")
 			return
 		case isRetry && c.stage(r) == "blocked":
 			c.slack.React(ctx, channel, ts, "eyes")
 			c.event(r, runlog.ActorOwner, "retry")
 			c.enqueue(c.retryJob(r))
-			c.say(ctx, r, "", "Queued: the factory is paused for the Claude usage limit and resumes at "+c.resumesAt(until)+".")
+			c.say(ctx, r, "", "Queued: the factory is paused for the "+c.limitName()+" usage limit and resumes at "+c.resumesAt(until)+".")
 			return
 		case c.waiting(r):
 			c.event(r, runlog.ActorOwner, "note")
@@ -711,55 +717,34 @@ func (c *Coordinator) system(role string, r *Request) string {
 
 // invoke runs one role turn, resuming its session for this request, and records it.
 func (c *Coordinator) invoke(ctx context.Context, r *Request, role, step, prompt, schema string, out any) error {
+	return c.invokeFresh(ctx, r, role, step, prompt, nil, schema, out)
+}
+
+// invokeFresh is invoke with the prompt to use when the turn can't resume the role's session
+// because another provider made it (nil: prompt as is).
+func (c *Coordinator) invokeFresh(ctx context.Context, r *Request, role, step, prompt string, fresh func() string, schema string, out any) error {
 	if c.isDone(r) {
 		return errClosed
 	}
-	resume := c.log.Session(r.App.IssueRepo, r.Issue, role)
-	if resume != "" && c.staleSession(r, role) {
-		log.Printf("%s %s (%s): session idle over %d min; starting fresh from the files", r.Key(), role, step, c.cfg.FreshSessionAfter())
-		resume, prompt = "", c.handoff(r)+prompt
-	}
-	o := claude.Opts{
-		Dir:          c.WorkDir(r),
-		Prompt:       prompt,
-		SystemPrompt: c.system(role, r),
-		Model:        c.cfg.Model(role),
-		Schema:       schema,
-		Resume:       resume,
-		Timeout:      time.Duration(c.cfg.RunTimeoutMinutes) * time.Minute,
-	}
+	q := turnReq{r: r, appKey: r.App.Key, issueRepo: r.App.IssueRepo, issue: r.Issue, role: role, step: step,
+		prompt: prompt, schema: schema, system: c.system(role, r), dir: c.WorkDir(r), freshPrompt: fresh, sessions: true}
 	da := c.cfg.DataAccessForApp(r.App, role)
 	if role == RoleBA {
-		o.Mode, o.AllowedTools = "dontAsk", baTools
+		q.readOnly, q.tools = true, baTools
 		if da != nil {
-			o.AllowedTools = slices.Concat(baTools, da.AllowedTools) // a copy: baTools itself never grows
+			q.tools = slices.Concat(baTools, da.AllowedTools) // a copy: baTools itself never grows
 		}
-	} else {
-		o.Mode = "auto"
+		if c.hasImages(r) {
+			q.needs = append(q.needs, provider.Images)
+		}
 	}
 	if da != nil {
-		// Read-only data servers: the only MCP servers this run has.
-		o.MCPConfig, o.StrictMCP = da.MCPConfig, true
+		q.dataTools = da.MCPConfig
+		q.needs = append(q.needs, provider.DataTools)
 	}
-	res, err := c.run(ctx, o)
-	if lerr := c.log.Run(r.App.Key, r.App.IssueRepo, r.Issue, role, step, res, err); lerr != nil {
-		log.Printf("runlog: %v", lerr)
-	}
-	if res != nil {
-		_ = c.log.SetSession(r.App.IssueRepo, r.Issue, role, res.SessionID)
-	}
+	res, err := c.turn(ctx, q)
 	if c.isDone(r) {
 		return errClosed // closed while the run went on: drop its result
-	}
-	if err != nil && res != nil && autoModeUnchecked(err.Error()+"\n"+res.Result) {
-		// The run finished and returned its output, but auto mode gave no verdict on a command, so that
-		// command didn't run and claude exited non-zero. The coordinator runs every check itself next, so
-		// the output can be used; the skipped command is noted in the log.
-		var probe json.RawMessage
-		if res.Decode(&probe) == nil {
-			log.Printf("%s %s (%s): auto mode skipped a command it couldn't check; using the run's output", r.Key(), role, step)
-			err = nil
-		}
 	}
 	if err == nil {
 		if err = res.Decode(out); err == nil {
@@ -769,13 +754,9 @@ func (c *Coordinator) invoke(ctx context.Context, r *Request, role, step, prompt
 			return nil
 		}
 	}
-	// Only a failed run can be the usage limit, so a summary that mentions it never pauses.
-	text := err.Error()
-	if res != nil {
-		text = res.Result + "\n" + text
-	}
-	if t, ok := claude.UsageLimit(text, c.now()); ok {
-		return &LimitError{Role: role, Step: step, Resume: t, Err: err}
+	var le *provider.LimitError
+	if errors.As(err, &le) {
+		return &LimitError{Role: role, Step: step, Provider: c.prov.display(le.Provider), Resume: le.Resume, Err: err}
 	}
 	return fmt.Errorf("%s (%s): %w", roleDisplay[role], step, err)
 }
@@ -792,13 +773,18 @@ func (c *Coordinator) staleSession(r *Request, role string) bool {
 	return ok && c.now().Sub(at) > time.Duration(after)*time.Minute
 }
 
+// Why a fresh engineer session starts (handoff).
+const (
+	handoffStale     = "because its cache had expired, and reloading it would cost more than catching up"
+	handoffOtherTool = "because it was made by another tool, and this turn runs on a different one"
+)
+
 // handoff opens a fresh engineer session's prompt: where the request and the work so far are.
-func (c *Coordinator) handoff(r *Request) string {
+func (c *Coordinator) handoff(r *Request, why string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "You're continuing work on %s in a new session: the earlier one was set aside because its cache had "+
-		"expired, and reloading it would cost more than catching up. Catch up from the files first:\n"+
+	fmt.Fprintf(&b, "You're continuing work on %s in a new session: the earlier one was set aside %s. Catch up from the files first:\n"+
 		"- The request: %s/%s/requirements.md, the spec: spec.md, the acceptance tests: tests.md (each only if it exists yet).\n",
-		r.IssueURL, r.App.Repos[0].Name, r.ChangesDir())
+		r.IssueURL, why, r.App.Repos[0].Name, r.ChangesDir())
 	for _, repo := range r.App.Repos {
 		fmt.Fprintf(&b, "- The work so far in %s: `git status` and `git diff upstream/%s` (committed and uncommitted changes).\n", repo.Name, repo.BaseBranch())
 	}
@@ -807,11 +793,6 @@ func (c *Coordinator) handoff(r *Request) string {
 	}
 	b.WriteString("\nThen:\n\n")
 	return b.String()
-}
-
-// autoModeUnchecked reports whether a run failed only because auto mode couldn't check a command.
-func autoModeUnchecked(text string) bool {
-	return strings.Contains(text, "auto_mode_unchecked") || strings.Contains(text, "Auto mode could not check some actions")
 }
 
 func (c *Coordinator) stepBA(ctx context.Context, r *Request, text string) error {
@@ -826,13 +807,17 @@ func (c *Coordinator) stepBA(ctx context.Context, r *Request, text string) error
 	if err := c.writeReview(ctx, r, false); err != nil {
 		return err
 	}
-	prompt := baPrompt(c.log.Session(r.App.IssueRepo, r.Issue, RoleBA) != "", original, text)
+	id, _ := c.log.SessionWith(r.App.IssueRepo, r.Issue, RoleBA)
+	prompt := baPrompt(id != "", original, text)
 	var out baOut
 	schema, routes := schemaBA, routingPrompt(c.cfg, r.App) != ""
 	if routes {
 		schema = schemaBARouting
 	}
-	if err := c.invoke(ctx, r, RoleBA, "requirements", prompt+c.notes(r), schema, &out); err != nil {
+	notes := c.notes(r)
+	// A session made by another provider isn't resumed: the new one gets the first-turn prompt.
+	fresh := func() string { return baPrompt(false, original, text) + notes }
+	if err := c.invokeFresh(ctx, r, RoleBA, "requirements", prompt+notes, fresh, schema, &out); err != nil {
 		return err
 	}
 	if out.Status == "split" {
@@ -1350,7 +1335,8 @@ func (c *Coordinator) ship(ctx context.Context, r *Request, commitMsg string, ch
 	if first {
 		commitMsg = r.Title
 	}
-	msg := fmt.Sprintf("%s\n\nPart of %s\n\nCo-Authored-By: Claude <noreply@anthropic.com>", commitMsg, r.IssueURL)
+	_, trailer := c.attribution(r)
+	msg := fmt.Sprintf("%s\n\nPart of %s\n\n%s", commitMsg, r.IssueURL, trailer)
 	var lines []string
 	var migs []migration
 	late := c.mergedMeanwhile(ctx, r)
@@ -1434,9 +1420,9 @@ func (c *Coordinator) ship(ctx context.Context, r *Request, commitMsg string, ch
 			map[bool]string{true: "Migrations", false: "Migration"}[len(auto) > 1], strings.Join(names, ", "))
 	}
 	text := fmt.Sprintf("%s\n%s\n• <%s|Issue>: requirements, spec link, history\n"+migLine+"\n"+
-		"Estimate by hand: %.1f h. So far: %d runs, %s output tokens, %.0f min, ~$%.2f API-equivalent.\n"+
+		"Estimate by hand: %.1f h. So far: %d runs, %s output tokens, %.0f min, %s.\n"+
 		"Reply here with changes, or merge. Merging deploys.",
-		head, strings.Join(lines, "\n"), r.IssueURL, check.EstimateHours, tot.Runs, humanInt(tot.OutputTokens), tot.Minutes, tot.CostUSD)
+		head, strings.Join(lines, "\n"), r.IssueURL, check.EstimateHours, tot.Runs, humanInt(tot.OutputTokens), tot.Minutes, costText(tot))
 	c.say(ctx, r, "", text)
 	for _, m := range migs {
 		c.say(ctx, r, "", migrationNote(m, false))
@@ -1455,6 +1441,7 @@ func (c *Coordinator) prFor(r *Request, repo config.Repo) string {
 }
 
 func (c *Coordinator) prBody(ctx context.Context, r *Request, repo config.Repo, check baCheckOut, migs []migration) string {
+	footer, _ := c.attribution(r)
 	migs2 := "No migrations."
 	if len(migs) > 0 {
 		var b strings.Builder
@@ -1481,9 +1468,9 @@ func (c *Coordinator) prBody(ctx context.Context, r *Request, repo config.Repo, 
 		"Thread: %s\n\n"+
 		"%s\n%s\n\n"+
 		"---\n"+
-		"🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+		"%s",
 		r.IssueURL, r.ChangesDir(), r.App.Repos[0].Upstream, check.Notes, check.EstimateHours, check.Reasoning,
-		strings.Join(repo.Checks, "; "), migs2, thread, AfterMergingMarker, section)
+		strings.Join(repo.Checks, "; "), migs2, thread, AfterMergingMarker, section, footer)
 }
 
 func (c *Coordinator) blocked(ctx context.Context, r *Request, role, why string) error {

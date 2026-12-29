@@ -126,28 +126,34 @@ func TestOwnerStepsCappedAtThree(t *testing.T) {
 	}
 }
 
-// R2, R11: no owner, an unknown owner, and a tests step with no test are never the owner's.
+// R2, R11: no owner, an unknown owner, and a tests step with no test are never the owner's. A run's
+// answer with an unknown owner is refused by the schema check (#212) before it gets here, so the
+// flow gives the empty owner and the untested tests step, and planSteps the unknown owner (steps
+// saved before the check, or by hand, still reach it).
 func TestUnownedStepsAreLeftOut(t *testing.T) {
 	_, m := ownerFlow(t, `[
 	 {"owner":"owner","do":"Open the Widgets page","expect":"A widget is listed","link":"","test":"","changes":"","undo":""},
 	 {"owner":"","do":"Open the Gadgets page","expect":"Gadgets","link":"","test":"","changes":"","undo":""},
-	 {"owner":"somebody","do":"Open the Sprockets page","expect":"Sprockets","link":"","test":"","changes":"","undo":""},
 	 {"owner":"tests","do":"Sorting works","expect":"sorted","link":"","test":"","changes":"","undo":""}]`,
 		live, ":mag: *Check it*", "")
-	for _, gone := range []string{"Gadgets page", "Sprockets page", "Sorting works"} {
+	for _, gone := range []string{"Gadgets page", "Sorting works"} {
 		if strings.Contains(m.Text, gone) {
 			t.Errorf("%q was shown:\n%s", gone, m.Text)
 		}
 	}
-	if !strings.Contains(m.Text, "3 steps were left out because nobody owns them") {
+	if !strings.Contains(m.Text, "2 steps were left out because nobody owns them") {
 		t.Errorf("no count of left-out steps:\n%s", m.Text)
 	}
 	if strings.Contains(m.Text, "*Covered by tests*") {
 		t.Errorf("a tests step with no test was listed as covered:\n%s", m.Text)
 	}
-	one := ownerFlowText(t, `[{"owner":"owner","do":"Open the Widgets page","expect":"ok","link":"","test":"","changes":"","undo":""},{"owner":"somebody","do":"Open the Gadgets page","expect":"ok","link":"","test":"","changes":"","undo":""}]`)
+	one := ownerFlowText(t, `[{"owner":"owner","do":"Open the Widgets page","expect":"ok","link":"","test":"","changes":"","undo":""},{"owner":"","do":"Open the Gadgets page","expect":"ok","link":"","test":"","changes":"","undo":""}]`)
 	if !strings.Contains(one, "1 step was left out because nobody owns it") {
 		t.Errorf("singular message:\n%s", one)
+	}
+	p := planSteps(`[{"owner":"owner","do":"Open the Widgets page","expect":"ok"},{"owner":"somebody","do":"Open the Sprockets page","expect":"Sprockets"}]`)
+	if p.unowned != 1 || len(p.owner) != 1 || p.owner[0].Do != "Open the Widgets page" {
+		t.Errorf("an unknown owner's step must be left out: unowned=%d owner=%v", p.unowned, p.owner)
 	}
 }
 

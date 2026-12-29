@@ -26,7 +26,7 @@ func (e *flowEnv) restart(open []openIssue) {
 	ctx, cancel := context.WithCancel(context.Background())
 	e.t.Cleanup(cancel)
 	old := e.c
-	e.c = New(ctx, e.cfg, e.fs, e.rl, old.run, old.roles, old.rules)
+	e.c = New(ctx, e.cfg, e.fs, e.rl, old.prov, old.roles, old.rules)
 	e.c.now, e.c.after = e.clk.now, e.clk.after
 	e.ctx, e.cancel = ctx, cancel
 	go e.c.Run(ctx)

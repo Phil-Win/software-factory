@@ -11,16 +11,34 @@ import (
 	"github.com/Phil-Win/software-factory/internal/slackbot"
 )
 
-// LimitError is a role run that failed on the Claude usage limit. The coordinator pauses on it
-// instead of blocking the request.
+// LimitError is a role run that failed on a provider's usage limit (every provider listed for the
+// role is at its limit). The coordinator pauses on it instead of blocking the request.
 type LimitError struct {
 	Role, Step string
+	Provider   string // the provider's name in messages; "" reads Claude
 	Resume     time.Time
 	Err        error
 }
 
+func (e *LimitError) name() string {
+	if e.Provider == "" {
+		return "Claude"
+	}
+	return e.Provider
+}
+
 func (e *LimitError) Error() string {
-	return fmt.Sprintf("%s (%s): Claude usage limit reached, resume at %s: %v", roleDisplay[e.Role], e.Step, e.Resume.Format(time.RFC3339), e.Err)
+	return fmt.Sprintf("%s (%s): %s usage limit reached, resume at %s: %v", roleDisplay[e.Role], e.Step, e.name(), e.Resume.Format(time.RFC3339), e.Err)
+}
+
+// limitName is the provider the factory is paused for, in messages.
+func (c *Coordinator) limitName() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pausedBy == "" {
+		return "Claude"
+	}
+	return c.pausedBy
 }
 
 func (e *LimitError) Unwrap() error { return e.Err }
@@ -52,6 +70,7 @@ func (c *Coordinator) pause(ctx context.Context, j job, le *LimitError) {
 	j.afterLimit = true
 	c.mu.Lock()
 	c.pausedUntil = le.Resume
+	c.pausedBy = le.name()
 	c.pauseSeq++
 	if j.usedNext != 0 && r.next == 0 {
 		r.next = j.usedNext
@@ -71,13 +90,13 @@ func (c *Coordinator) pause(ctx context.Context, j job, le *LimitError) {
 	c.event(r, runlog.ActorFactory, "usage-limit")
 	when := c.resumesAt(le.Resume)
 	if again {
-		c.logPost(ctx, fmt.Sprintf("Still at the Claude usage limit (%s). Resumes at %s.", r.Key(), when))
+		c.logPost(ctx, fmt.Sprintf("Still at the %s usage limit (%s). Resumes at %s.", le.name(), r.Key(), when))
 		return
 	}
-	c.say(ctx, r, "", fmt.Sprintf(":hourglass_flowing_sand: The Claude usage limit was reached. The %s (%s) step is waiting; "+
-		"the factory resumes at %s. Nothing to do: it carries on by itself.", roleDisplay[le.Role], le.Step, when))
-	c.logPost(ctx, fmt.Sprintf("Paused: Claude usage limit reached on %s (%s, %s). Resumes at %s. %s waiting.",
-		r.Key(), roleDisplay[le.Role], le.Step, when, plural(n, "job")))
+	c.say(ctx, r, "", fmt.Sprintf(":hourglass_flowing_sand: The %s usage limit was reached. The %s (%s) step is waiting; "+
+		"the factory resumes at %s. Nothing to do: it carries on by itself.", le.name(), roleDisplay[le.Role], le.Step, when))
+	c.logPost(ctx, fmt.Sprintf("Paused: %s usage limit reached on %s (%s, %s). Resumes at %s. %s waiting.",
+		le.name(), r.Key(), roleDisplay[le.Role], le.Step, when, plural(n, "job")))
 }
 
 // drain ends the pause; the loop then runs the queued jobs in their order (priority.go), pausing
@@ -85,10 +104,15 @@ func (c *Coordinator) pause(ctx context.Context, j job, le *LimitError) {
 func (c *Coordinator) drain(ctx context.Context) {
 	c.mu.Lock()
 	c.pausedUntil = time.Time{}
+	by := c.pausedBy
+	if by == "" {
+		by = "Claude"
+	}
+	c.pausedBy = ""
 	n := len(c.queue)
 	c.mu.Unlock()
 	c.persist()
-	c.logPost(ctx, fmt.Sprintf("Resumed after the Claude usage limit. %s waiting.", plural(n, "job")))
+	c.logPost(ctx, fmt.Sprintf("Resumed after the %s usage limit. %s waiting.", by, plural(n, "job")))
 	c.signal()
 }
 
@@ -103,7 +127,7 @@ func (c *Coordinator) pauseNote(who string) string {
 	if !ok {
 		return ""
 	}
-	return fmt.Sprintf(" The factory is paused for the Claude usage limit; the %s starts when it resumes at %s.", who, c.resumesAt(until))
+	return fmt.Sprintf(" The factory is paused for the %s usage limit; the %s starts when it resumes at %s.", c.limitName(), who, c.resumesAt(until))
 }
 
 // resumeClock shows t in its own zone, with the date when it isn't today there.

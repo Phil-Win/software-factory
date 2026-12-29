@@ -20,9 +20,9 @@ func mergedSummary(t runlog.Totals, upfront, final *float64) string {
 		}
 		s += ". "
 	}
-	s += fmt.Sprintf("%d role runs, %s output tokens, %.0f min of model time, ~$%.2f API-equivalent",
-		t.Runs, humanInt(t.OutputTokens), t.Minutes, t.CostUSD)
-	if h > 0 {
+	s += fmt.Sprintf("%d role runs, %s output tokens, %.0f min of model time, %s",
+		t.Runs, humanInt(t.OutputTokens), t.Minutes, costText(t))
+	if h > 0 && t.UnpricedRuns == 0 {
 		s += fmt.Sprintf(" ($%.2f per estimated hour)", t.CostUSD/h)
 	}
 	return s + "."
@@ -35,4 +35,13 @@ func fmtHours(h float64) string {
 		return fmt.Sprintf("%.0f", r)
 	}
 	return fmt.Sprintf("%.1f", r)
+}
+
+// costText is a request's cost at API prices for messages. Runs by a provider that can't price them
+// are counted in tokens only, and said so.
+func costText(t runlog.Totals) string {
+	if t.UnpricedRuns == 0 {
+		return fmt.Sprintf("~$%.2f API-equivalent", t.CostUSD)
+	}
+	return fmt.Sprintf("~$%.2f API-equivalent for the priced runs, %s counted in tokens only", t.CostUSD, plural(t.UnpricedRuns, "run"))
 }

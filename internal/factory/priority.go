@@ -225,8 +225,8 @@ func (c *Coordinator) setNext(ctx context.Context, r *Request, ts string) string
 	case queued:
 		msg := fmt.Sprintf(":arrow_up: Moved up: this request's next step (%s) runs before everything else queued, once the current step finishes.", jobKindName(j.kind))
 		if !until.IsZero() {
-			msg = fmt.Sprintf(":arrow_up: Moved up: this request's next step (%s) runs first when the factory resumes after the Claude usage limit, at %s.",
-				jobKindName(j.kind), c.resumesAt(until))
+			msg = fmt.Sprintf(":arrow_up: Moved up: this request's next step (%s) runs first when the factory resumes after the %s usage limit, at %s.",
+				jobKindName(j.kind), c.limitName(), c.resumesAt(until))
 		}
 		c.say(ctx, r, "", msg)
 		return "queued"
@@ -298,6 +298,7 @@ type queueSnap struct {
 	queued      []string
 	waiting     []string
 	pausedUntil time.Time
+	pausedBy    string
 	resumes     string
 }
 
@@ -311,7 +312,7 @@ func queueText(s queueSnap) string {
 	fmt.Fprintf(&b, "*Running now:* %s\n", run)
 	b.WriteString("*Queued*, in the order they run")
 	if !s.pausedUntil.IsZero() {
-		fmt.Fprintf(&b, " (paused for the Claude usage limit; resumes at %s)", s.resumes)
+		fmt.Fprintf(&b, " (paused for the %s usage limit; resumes at %s)", s.pausedBy, s.resumes)
 	}
 	b.WriteString(":\n")
 	if len(s.queued) == 0 {
@@ -366,11 +367,14 @@ func (c *Coordinator) postQueue(channel, ts string) {
 			waiting = append(waiting, waitLine{req: r, level: r.Priority, after: r.wait.After, next: r.next != 0})
 		}
 	}
-	until := c.pausedUntil
+	until, by := c.pausedUntil, c.pausedBy
 	c.mu.Unlock()
+	if by == "" {
+		by = "Claude"
+	}
 	slices.SortFunc(waiting, func(a, b waitLine) int { return strings.Compare(a.req.Key(), b.req.Key()) })
 
-	s := queueSnap{pausedUntil: until}
+	s := queueSnap{pausedUntil: until, pausedBy: by}
 	if !until.IsZero() {
 		s.resumes = c.resumesAt(until)
 	}

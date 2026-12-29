@@ -18,6 +18,12 @@ fresh_session_after_minutes: 60   # engineer starts a new session (catching up f
 timezone: America/New_York        # IANA name for report times; default UTC
 daily_report: "08:00"             # post the status report to log_channel daily at this time; omit to turn off
 models: {}                  # role -> model (business-analyst, engineer, e2e-tester); empty = Claude Code's default
+# Optional: which providers run each role, in order (see docs/running.md, "Providers"). Without these,
+# every role runs on claude (always on) with its model from models.
+# providers: [claude]
+# role_providers:
+#   engineer:
+#     - {provider: claude, model: some-model}
 # Optional: the domain new apps and sites live under (a bare domain, no scheme or path). When set, the
 # business analyst suggests <name>.example.com for a new app or site, or for a repo's first address, and
 # asks who may open it; after the PRs merge the factory posts an "Admin: route the address" hand-off.

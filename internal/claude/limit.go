@@ -77,3 +77,8 @@ func resetTime(text string, now time.Time) (time.Time, bool) {
 	}
 	return t, true
 }
+
+var signedOutRe = regexp.MustCompile(`(?i)(please run /login|oauth token has expired|not logged in|authentication_error)`)
+
+// SignedOut reports whether a failed run's text says Claude Code's sign-in stopped working.
+func SignedOut(text string) bool { return signedOutRe.MatchString(text) }

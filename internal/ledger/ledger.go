@@ -23,10 +23,13 @@ type Tokens struct {
 
 // Spend is what a set of role runs used.
 type Spend struct {
-	Runs         int     `json:"runs"`
-	Errors       int     `json:"errors"`
-	Tokens       Tokens  `json:"tokens"`
-	APIUSD       float64 `json:"api_usd"`
+	Runs   int     `json:"runs"`
+	Errors int     `json:"errors"`
+	Tokens Tokens  `json:"tokens"`
+	APIUSD float64 `json:"api_usd"`
+	// UnpricedRuns are runs by a provider that can't say what they'd cost at API prices: in Runs and
+	// Tokens, not in APIUSD.
+	UnpricedRuns int     `json:"unpriced_runs,omitempty"`
 	ModelMinutes float64 `json:"model_minutes"`
 }
 
@@ -40,6 +43,9 @@ func (s *Spend) add(r run) {
 	s.Tokens.CacheWrite += r.cacheW
 	s.Tokens.CacheRead += r.cacheR
 	s.APIUSD += r.usd
+	if r.unpriced {
+		s.UnpricedRuns++
+	}
 	s.ModelMinutes += float64(r.ms) / 60000
 }
 
@@ -126,6 +132,22 @@ var method = map[string]string{
 	"owner_touches":   "Times a person acted on a request: the request, answers, approvals, change requests, notes, reviews and retries. Message text is never recorded.",
 }
 
+// methodFor is the method notes, with the note on unpriced runs only when there are some (so a
+// Claude-only ledger is unchanged).
+func methodFor(runs []run) map[string]string {
+	for _, r := range runs {
+		if r.unpriced {
+			m := map[string]string{}
+			for k, v := range method {
+				m[k] = v
+			}
+			m["unpriced_runs"] = "Runs by a tool that can't say what a run would cost at API prices: counted in runs and tokens, not in api_usd."
+			return m
+		}
+	}
+	return method
+}
+
 type run struct {
 	repo, app, role, step string
 	issue                 int
@@ -134,6 +156,7 @@ type run struct {
 	in, out, cacheW       int64
 	cacheR                int64
 	usd                   float64
+	unpriced              bool
 	isError               bool
 }
 
@@ -287,7 +310,7 @@ func Build(db *sql.DB, suite, engine string, now time.Time, o Options) (*Ledger,
 
 	leads := map[string][]float64{}
 	firstPass := map[string][2]int{}
-	l := &Ledger{SchemaVersion: SchemaVersion, GeneratedAt: now.UTC().Format(time.RFC3339), Suite: suite, Engine: engine, Method: method}
+	l := &Ledger{SchemaVersion: SchemaVersion, GeneratedAt: now.UTC().Format(time.RFC3339), Suite: suite, Engine: engine, Method: methodFor(runs)}
 	for _, k := range order {
 		r := reqs[k]
 		hours, src := DeliveredHours(r.EstimateUpfront, r.EstimateFinal)
@@ -397,11 +420,11 @@ func phase(rn run, firstPR string) string {
 func loadRuns(db *sql.DB) ([]run, error) {
 	var out []run
 	err := eachRow(db, `SELECT issue_repo, issue, app, role, step, started_at, COALESCE(duration_ms,0), COALESCE(input_tokens,0),
-		COALESCE(output_tokens,0), COALESCE(cache_creation_tokens,0), COALESCE(cache_read_tokens,0), COALESCE(cost_usd,0), is_error
+		COALESCE(output_tokens,0), COALESCE(cache_creation_tokens,0), COALESCE(cache_read_tokens,0), COALESCE(cost_usd,0), cost_usd IS NULL, is_error
 		FROM runs ORDER BY started_at, id`, func(s func(...any) error) error {
 		var r run
 		var started string
-		if err := s(&r.repo, &r.issue, &r.app, &r.role, &r.step, &started, &r.ms, &r.in, &r.out, &r.cacheW, &r.cacheR, &r.usd, &r.isError); err != nil {
+		if err := s(&r.repo, &r.issue, &r.app, &r.role, &r.step, &started, &r.ms, &r.in, &r.out, &r.cacheW, &r.cacheR, &r.usd, &r.unpriced, &r.isError); err != nil {
 			return err
 		}
 		r.started = parse(started)
