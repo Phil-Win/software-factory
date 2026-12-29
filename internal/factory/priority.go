@@ -20,6 +20,7 @@ import (
 //
 // Request jobs wait in one list, c.queue, paused or not; ordered() is the only place the run order
 // is decided, so the loop and the `queue` answer always agree. A running step is never interrupted.
+// Queued and due merge checks (polls) run before the next request job (coordinator.go pollsFirst).
 
 const (
 	prioHigh   = "high"
