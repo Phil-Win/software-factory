@@ -38,7 +38,7 @@ func TestDecodeMissing(t *testing.T) {
 
 func TestArgs(t *testing.T) {
 	a := strings.Join(Args(Opts{Mode: "dontAsk", AllowedTools: []string{"Read", "Bash(git log:*)"}, Resume: "abc", Schema: "{}"}), " ")
-	for _, want := range []string{"-p --output-format json", "--permission-mode dontAsk", "--allowedTools Read,Bash(git log:*)", "--resume abc", "--json-schema {}"} {
+	for _, want := range []string{"-p --output-format stream-json --verbose", "--permission-mode dontAsk", "--allowedTools Read,Bash(git log:*)", "--resume abc", "--json-schema {}"} {
 		if !strings.Contains(a, want) {
 			t.Errorf("args %q missing %q", a, want)
 		}

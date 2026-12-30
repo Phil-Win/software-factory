@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Phil-Win/software-factory/internal/config"
@@ -37,16 +38,21 @@ func WriteEngineInfo(dataDir, version, cfgPath string) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Join(dataDir, "state")
+	return writeStateFile(filepath.Join(dataDir, "state"), "engine.json", append(b, '\n'))
+}
+
+// writeStateFile replaces dir/name with b atomically (a temp file in dir, then a rename), mode 0644 so a
+// collector can read it.
+func writeStateFile(dir, name string, b []byte) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, "engine-*.json.tmp")
+	tmp, err := os.CreateTemp(dir, strings.TrimSuffix(name, ".json")+"-*.json.tmp")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(append(b, '\n')); err != nil {
+	if _, err := tmp.Write(b); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -57,5 +63,5 @@ func WriteEngineInfo(dataDir, version, cfgPath string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), filepath.Join(dir, "engine.json"))
+	return os.Rename(tmp.Name(), filepath.Join(dir, name))
 }

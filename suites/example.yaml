@@ -24,6 +24,10 @@ models: {}                  # role -> model (business-analyst, engineer, e2e-tes
 # role_providers:
 #   engineer:
 #     - {provider: claude, model: some-model}
+# Optional: a short label for a provider's sign-in (letters, digits, spaces, - and _, at most 16; never an
+# e-mail address), shown in usage.json and the status report. See docs/running.md, "Usage windows".
+# provider_options:
+#   claude: {account_label: A}
 # Optional: the domain new apps and sites live under (a bare domain, no scheme or path). When set, the
 # business analyst suggests <name>.example.com for a new app or site, or for a repo's first address, and
 # asks who may open it; after the PRs merge the factory posts an "Admin: route the address" hand-off.

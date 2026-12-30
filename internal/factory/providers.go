@@ -34,6 +34,13 @@ type Providers struct {
 	// the retry back-off: the first try after holdFirst, doubling up to holdMax.
 	held               map[string]*providerHold
 	holdFirst, holdMax time.Duration
+
+	// Usage windows (usage.go): per provider, per window, the last figure; written to usageDir/usage.json.
+	usageMu      sync.Mutex
+	usage        map[string]map[string]*usageWindow
+	usageDir     string // <data_dir>/state; "" = no file (tests without a data folder)
+	usageWritten string // the window states the file was last written with
+	now          func() time.Time
 }
 
 // providerHold is a held provider: why, since when, how many retries failed and when it's tried next.
@@ -49,7 +56,11 @@ type providerHold struct {
 // refuses a provider listed for a role it can't serve, naming the role, provider and capability.
 func NewProviders(cfg *config.Config, available ...provider.Provider) (*Providers, error) {
 	p := &Providers{cfg: cfg, byName: map[string]provider.Provider{}, limited: map[string]time.Time{},
-		held: map[string]*providerHold{}, holdFirst: 10 * time.Minute, holdMax: 6 * time.Hour}
+		held: map[string]*providerHold{}, holdFirst: 10 * time.Minute, holdMax: 6 * time.Hour,
+		usage: map[string]map[string]*usageWindow{}, now: time.Now}
+	if cfg.DataDir != "" {
+		p.usageDir = filepath.Join(cfg.DataDir, "state")
+	}
 	have := map[string]provider.Provider{}
 	for _, a := range available {
 		have[a.Name()] = a
@@ -87,6 +98,9 @@ func NewProviders(cfg *config.Config, available ...provider.Provider) (*Provider
 	if len(errs) > 0 {
 		sort.Strings(errs)
 		return nil, fmt.Errorf("providers: %s", strings.Join(dedupe(errs), "; "))
+	}
+	if c := p.claude(); c != nil {
+		c.SetUsageSink(p.recordUsage)
 	}
 	return p, nil
 }

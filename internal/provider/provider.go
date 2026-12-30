@@ -21,7 +21,23 @@ const (
 	Structured Capability = "returns an answer in a set format"
 	Images     Capability = "reads images"
 	DataTools  Capability = "uses the read-only data tools"
+	// ReportsUsage: the provider reports how full its usage windows are. No role needs it.
+	ReportsUsage Capability = "reports usage windows"
 )
+
+// UsageWindow is one usage window's fill level as a run reported it.
+type UsageWindow struct {
+	PercentUsed float64   // 0–100
+	ResetsAt    time.Time // zero = not given
+}
+
+// Windows are the usage windows one run reported, read at ReadAt (the run's end). A nil window wasn't
+// reported by the run.
+type Windows struct {
+	Provider         string
+	ReadAt           time.Time
+	FiveHour, Weekly *UsageWindow
+}
 
 // Turn is one role turn, in the engine's terms.
 type Turn struct {

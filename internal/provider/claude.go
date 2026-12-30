@@ -19,6 +19,33 @@ type Claude struct {
 	run    RunFunc
 	now    func() time.Time    // test hook
 	getenv func(string) string // test hook: the environment sign-in values are redacted from
+	sink   func(Windows)       // gets every run's usage windows; nil = none
+}
+
+// SetUsageSink sets where each run's usage windows go (the engine's provider layer).
+func (p *Claude) SetUsageSink(f func(Windows)) { p.sink = f }
+
+// observe hands a run's usage windows to the sink, passed or failed, before any error handling.
+func (p *Claude) observe(cr *claude.Result) {
+	if p.sink == nil || cr == nil || cr.RateLimits == nil {
+		return
+	}
+	w := Windows{Provider: p.Name(), ReadAt: cr.Ended}
+	if w.ReadAt.IsZero() {
+		w.ReadAt = p.now()
+	}
+	w.ReadAt = w.ReadAt.UTC()
+	conv := func(c *claude.Window) *UsageWindow {
+		if c == nil {
+			return nil
+		}
+		return &UsageWindow{PercentUsed: c.PercentUsed, ResetsAt: c.ResetsAt}
+	}
+	w.FiveHour, w.Weekly = conv(cr.RateLimits.FiveHour), conv(cr.RateLimits.SevenDay)
+	if w.FiveHour == nil && w.Weekly == nil {
+		return
+	}
+	p.sink(w)
 }
 
 // NewClaude wraps run; nil means claude.Run.
@@ -41,14 +68,16 @@ var secretEnv = []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHRO
 // RunClaude runs Claude Code with o as given, for an engine run that needs Claude-only options (the
 // screenshot judge: an image inline and no tools). It is not a role turn.
 func (p *Claude) RunClaude(ctx context.Context, o claude.Opts) (*claude.Result, error) {
-	return p.run(ctx, o)
+	cr, err := p.run(ctx, o)
+	p.observe(cr)
+	return cr, err
 }
 
 func (*Claude) Name() string    { return "claude" }
 func (*Claude) Display() string { return "Claude" }
 
 func (*Claude) Caps() map[Capability]bool {
-	return map[Capability]bool{ReadOnly: true, EditFiles: true, Resume: true, Structured: true, Images: true, DataTools: true}
+	return map[Capability]bool{ReadOnly: true, EditFiles: true, Resume: true, Structured: true, Images: true, DataTools: true, ReportsUsage: true}
 }
 
 // PaidUseEnv: an API key bills per use. A subscription token (CLAUDE_CODE_OAUTH_TOKEN) does not.
@@ -81,6 +110,7 @@ func ClaudeOpts(t Turn) claude.Opts {
 
 func (p *Claude) Run(ctx context.Context, t Turn) (*Result, error) {
 	cr, err := p.run(ctx, ClaudeOpts(t))
+	p.observe(cr)
 	var res *Result
 	if cr != nil {
 		res = fromClaude(cr)
