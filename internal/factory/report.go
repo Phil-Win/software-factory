@@ -155,6 +155,8 @@ func (c *Coordinator) statusReport(ctx context.Context, days int) string {
 				h.Since.In(loc).Format("Jan 2 15:04 MST"), h.NextTry.In(loc).Format("Jan 2 15:04 MST"))
 		}
 	}
+	c.prov.refreshUsage()
+	b.WriteString(c.prov.usageReport(loc, now))
 	section := func(head, empty string, items []reportItem, line func(reportItem) string) {
 		fmt.Fprintf(&b, "\n*%s (%d)*\n", head, len(items))
 		if len(items) == 0 {

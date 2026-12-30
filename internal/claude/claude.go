@@ -34,8 +34,19 @@ type Opts struct {
 	Restricted     bool   // --restricted: also ignore user/project/local settings files and plugins
 
 	// Images (PNG) go inline with the prompt, as one stream-json user message, so a run with no tools can
-	// still look at them. The output is then stream-json too; Run reads its final result line.
+	// still look at them. The output is always stream-json; Run reads its final result line and usage windows.
 	Images [][]byte
+}
+
+// Window is one usage window as a run reported it.
+type Window struct {
+	PercentUsed float64   // 0–100 (the event's 0–1 utilization × 100)
+	ResetsAt    time.Time // zero when the event gave none
+}
+
+// RateLimits are the usage windows a run's rate_limit_event(s) reported; a nil window wasn't reported.
+type RateLimits struct {
+	FiveHour, SevenDay *Window
 }
 
 type Usage struct {
@@ -63,6 +74,9 @@ type Result struct {
 	// StepCostUSD is this run's own cost. total_cost_usd covers the whole session, so a resumed
 	// session reports earlier runs again; the run log sets this to the difference when it records the run.
 	StepCostUSD float64 `json:"-"`
+
+	// RateLimits are the usage windows the run's stream reported; nil when it printed no usable event.
+	RateLimits *RateLimits `json:"-"`
 }
 
 // Models lists the models the run used, comma-separated.
@@ -85,7 +99,9 @@ func (r *Result) Decode(v any) error {
 
 // Args builds the claude command line (exported for tests).
 func Args(o Opts) []string {
-	a := []string{"-p", "--output-format", "json"}
+	// Always stream-json, so the run's rate_limit_event can be read; the final result line is the same
+	// object --output-format json prints.
+	a := []string{"-p", "--output-format", "stream-json", "--verbose"}
 	if len(o.Images) > 0 {
 		a = []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"}
 	}
@@ -144,16 +160,20 @@ func Run(ctx context.Context, o Opts) (*Result, error) {
 		stdin = string(b)
 	}
 	cmd.Stdin = strings.NewReader(stdin)
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
+	var errb bytes.Buffer
+	scan := &streamScanner{}
+	cmd.Stdout, cmd.Stderr = scan, &errb
 	r := &Result{Started: time.Now()}
 	runErr := cmd.Run()
 	r.Ended = time.Now()
-	stdout := out.Bytes()
-	if len(o.Images) > 0 {
-		stdout = LastResultLine(stdout)
+	scan.flush()
+	r.RateLimits = scan.limits // set first, so every return below carries the figures
+	out := scan.result
+	if out == nil {
+		// No result line: parse what wasn't stream-json, so the error reads as it did before.
+		out = scan.other.Bytes()
 	}
-	if perr := Parse(stdout, r); perr != nil {
+	if perr := Parse(out, r); perr != nil {
 		if runErr != nil {
 			return r, fmt.Errorf("claude: %v: %.500s", runErr, errb.String())
 		}

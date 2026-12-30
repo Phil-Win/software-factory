@@ -214,8 +214,9 @@ func (c *Coordinator) Run(ctx context.Context) {
 	c.backfillOwnerSteps()
 	c.recover(ctx, saved.savedKeys())
 	c.restore(saved)
-	c.resumeCheckers() // checks the factory was doing itself when it stopped
-	c.startDesk(ctx)   // the admin desk's read and browser steps it checks itself
+	c.prov.startUsage() // the saved usage figures back, and usage.json written
+	c.resumeCheckers()  // checks the factory was doing itself when it stopped
+	c.startDesk(ctx)    // the admin desk's read and browser steps it checks itself
 	c.bg.Add(1)
 	go func() { // cleans finished folders left from before; doesn't hold up the jobs
 		defer c.bg.Done()

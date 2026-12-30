@@ -30,7 +30,9 @@ type Config struct {
 	Providers []string `yaml:"providers"`
 	// RoleProviders, optional: per role, the providers to use in order, each with its model. The first
 	// usable entry runs a turn; a role without a list runs on claude with its model from models.
-	RoleProviders     map[string][]ProviderEntry `yaml:"role_providers"`
+	RoleProviders map[string][]ProviderEntry `yaml:"role_providers"`
+	// ProviderOptions, optional: per provider name (claude, or one in providers), settings for it.
+	ProviderOptions   map[string]ProviderOptions `yaml:"provider_options"`
 	MaxFixRounds      int                        `yaml:"max_fix_rounds"`
 	PollMinutes       int                        `yaml:"poll_minutes"` // how often to check open PRs
 	RunTimeoutMinutes int                        `yaml:"run_timeout_minutes"`
@@ -167,6 +169,50 @@ func (a *AutoChecks) LivePoll() time.Duration {
 type ProviderEntry struct {
 	Provider string `yaml:"provider"`
 	Model    string `yaml:"model"`
+}
+
+// ProviderOptions are one provider's settings.
+type ProviderOptions struct {
+	// AccountLabel: a short name the owner picks so factories on the same sign-in can be told apart
+	// (at most 16 letters, digits, spaces, - and _). Empty: no label.
+	AccountLabel string `yaml:"account_label"`
+}
+
+// AccountLabel is a provider's account label, trimmed; "" when unset.
+func (c *Config) AccountLabel(provider string) string {
+	if c == nil {
+		return ""
+	}
+	return strings.TrimSpace(c.ProviderOptions[provider].AccountLabel)
+}
+
+// validateProviderOptions checks provider_options. Errors never repeat a label's value, so a mistyped
+// e-mail address doesn't reach the start-up log.
+func (c *Config) validateProviderOptions() []string {
+	var errs []string
+	names := make([]string, 0, len(c.ProviderOptions))
+	for n := range c.ProviderOptions {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if !c.ProviderOn(n) {
+			errs = append(errs, fmt.Sprintf("provider_options: provider %q is not turned on (claude, or one in providers)", n))
+			continue
+		}
+		l := c.AccountLabel(n)
+		switch {
+		case strings.Contains(l, "@"):
+			errs = append(errs, fmt.Sprintf("provider_options.%s.account_label must not be an e-mail address", n))
+		case len([]rune(l)) > 16:
+			errs = append(errs, fmt.Sprintf("provider_options.%s.account_label is longer than 16 characters", n))
+		case strings.IndexFunc(l, func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != ' ' && r != '-' && r != '_'
+		}) >= 0:
+			errs = append(errs, fmt.Sprintf("provider_options.%s.account_label may only hold letters, digits, spaces, - and _", n))
+		}
+	}
+	return errs
 }
 
 // ProviderRoles are the roles role_providers may name.
@@ -535,6 +581,7 @@ func (c *Config) validate() error {
 		errs = append(errs, a.Desk.validate()...)
 	}
 	errs = append(errs, c.validateProviders()...)
+	errs = append(errs, c.validateProviderOptions()...)
 	if c.DataAccess != nil {
 		errs = append(errs, c.DataAccess.validate()...)
 	}

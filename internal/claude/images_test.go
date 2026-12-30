@@ -19,9 +19,11 @@ func TestArgsWithImagesUseStreamJSON(t *testing.T) {
 	}
 }
 
-func TestArgsWithoutImagesUnchanged(t *testing.T) {
+// R1: every run is stream-json so its rate_limit_event can be read; the prompt still goes in as plain
+// text (no --input-format) when there are no images.
+func TestArgsWithoutImagesUseStreamJSONOutput(t *testing.T) {
 	a := strings.Join(Args(Opts{Prompt: "p", Model: "m", Mode: "dontAsk"}), " ")
-	if !strings.HasPrefix(a, "-p --output-format json") || strings.Contains(a, "stream-json") || strings.Contains(a, "--verbose") {
-		t.Errorf("existing runs changed: %s", a)
+	if !strings.HasPrefix(a, "-p --output-format stream-json --verbose") || strings.Contains(a, "--input-format") || strings.Contains(a, "--output-format json") {
+		t.Errorf("args: %s", a)
 	}
 }

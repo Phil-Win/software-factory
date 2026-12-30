@@ -240,6 +240,54 @@ Any other failure blocks as before.
 - A restart keeps the pause and the queue: every waiting job, the resume time and Phil's notes are saved
   to `<data_dir>/state/queue.json` and restored on start (see *Restarts*).
 
+### Usage windows (`usage.json`)
+
+Every Claude run the factory starts (role turns, the admin desk's reader and the screenshot judge) prints
+Claude Code's stream-json output, and the factory reads its `rate_limit_event`: how full the account's
+**5-hour** and **weekly** windows are and when each resets. The run's result is read from the same final
+result line as before, so answers, sessions, costs, pauses and holds don't change. The figures are for the
+whole account and only move when a run happens; nothing is held back because of them.
+
+- **What is kept**, per window: percent used (0–100; the event gives a 0–1 fraction), when it resets, and
+  when the figure was read (the run's end). Failed runs count too, including one that hit the usage limit
+  or printed no result line.
+- **One window at a time:** a run that reports only one window updates only that one; a run that reports
+  none changes nothing. A figure read earlier than the saved one never replaces it (runs finishing out of
+  order). Nothing is estimated or filled in.
+- **Reset:** once a window's reset time has passed it reads as reset: its last figure stays, marked as no
+  longer current, and is never shown as the present level (nor as 0%).
+- **The file:** `<data_dir>/state/usage.json`, replaced atomically (mode 0644, for a collector), written at
+  start, after every run that changes a figure, and when building the status report finds a window has
+  passed its reset. On start the factory reloads the figures from it; a missing or damaged file just means
+  no figures. It never reads or copies a sign-in. Shape (made-up figures):
+
+  ```json
+  {
+    "schema_version": 1,
+    "written_at": "2026-01-01T12:00:00Z",
+    "providers": [
+      {"name": "claude", "account_label": "A", "reports_usage": true,
+       "windows": {
+         "five_hour": {"percent_used": 42, "resets_at": "2026-01-01T15:00:00Z", "read_at": "2026-01-01T11:58:00Z", "state": "current"},
+         "weekly":    {"percent_used": null, "resets_at": null, "read_at": null, "state": "unknown"}}},
+      {"name": "other", "account_label": "", "reports_usage": false}
+    ],
+    "roles": {
+      "business-analyst": [{"provider": "claude", "model": ""}],
+      "engineer": [{"provider": "claude", "model": "some-model"}, {"provider": "other", "model": "another-model"}],
+      "e2e-tester": [{"provider": "claude", "model": ""}]
+    }
+  }
+  ```
+
+  `state` is `current`, `reset` or `unknown` (never read). Times are RFC 3339 in UTC. A provider that
+  can't report usage has `reports_usage: false` and no `windows`. `roles` lists each role's providers in
+  order with their model (`""` = the provider's default); a role without `role_providers` shows claude with
+  its `models` entry.
+- **The report:** the daily report and `status` get a section per provider that reports usage, e.g.
+  `*Claude usage · A*` then `• 5-hour: 42% used, resets Jan 1 07:00 PST · read 3 h ago`. A reset window
+  reads `reset at …`, a window never read `no figure yet`.
+
 ### When Claude stops answering (held)
 
 A failed role run is sorted into one of five kinds from its result and error text:
@@ -332,6 +380,17 @@ role_providers:              # per role, in order; a role without a list uses cl
   dollars; messages and the ledger count those runs in tokens only.
 - **PR and commit text** name the providers that worked on the request (for Claude, the usual
   footer and co-author trailer).
+- **Account label (`provider_options`)**, optional: a short name for a provider's sign-in, so factories
+  sharing one can be told apart in `usage.json` and the report:
+
+  ```yaml
+  provider_options:
+    claude: {account_label: A}
+  ```
+
+  At most 16 letters, digits, spaces, `-` and `_`. Never an e-mail address: a label with `@`, a longer
+  one, or one for a provider that isn't on stops start-up with an error naming the setting. Unset: no
+  label.
 
 Work products go in the PR: `docs/changes/<date>-<slug>/requirements.md`, `spec.md`, `tests.md`.
 
@@ -411,6 +470,7 @@ On start the factory writes `<data_dir>/state/engine.json`: its build commit, pr
 per top-level config setting, plus `rules_file.content` (the rule is in `internal/config/digest.go`, samples in
 `testdata/digest/`). No values, paths or tokens. `factory info -config <file>` prints the same for any config file,
 for comparing an installed config with another copy by hand.
+The usage windows are in `usage.json` next to it (see *Usage windows*); `engine.json` doesn't hold them.
 
 ## Install or update
 
@@ -820,6 +880,8 @@ Each answer is one `claude -p` run, locked down:
   settings files (hooks, permission rules) or plugins.
 - It runs in an empty folder, `<data_dir>/work`, with `roles/data-desk.md` (plus the suite's rules
   file, if any) as its system prompt.
+- Its output is stream-json like the factory's runs, but the desk keeps no usage figures (no
+  `usage.json`).
 
 Install it with `deploy/install-desk.sh <ssh-host> <linux-user> <suite>`. It installs
 `data-desk@<suite>.service`, which reads `/etc/data-desk/<suite>.yaml`
