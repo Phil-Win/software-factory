@@ -116,6 +116,14 @@ type Coordinator struct {
 	// the checker's outside calls (test hooks; zero values use GitHub and real timers).
 	autoRunning map[string]bool
 	auto        autoHooks
+
+	// The admin desk's read and browser after-merging steps the factory checks itself (desksteps.go): one
+	// round at a time, when each repo's version address was last read, how often a round runs and how the
+	// weekly summary picks its spot checks (test hooks).
+	deskMu       sync.Mutex
+	deskLastPoll map[string]time.Time
+	deskEvery    time.Duration
+	deskPick     func(n, k int) []int
 }
 
 func New(ctx context.Context, cfg *config.Config, s Slack, l *runlog.Log, p *Providers, roles map[string]string, rules string) *Coordinator {
@@ -207,6 +215,7 @@ func (c *Coordinator) Run(ctx context.Context) {
 	c.recover(ctx, saved.savedKeys())
 	c.restore(saved)
 	c.resumeCheckers() // checks the factory was doing itself when it stopped
+	c.startDesk(ctx)   // the admin desk's read and browser steps it checks itself
 	c.bg.Add(1)
 	go func() { // cleans finished folders left from before; doesn't hold up the jobs
 		defer c.bg.Done()
@@ -1603,6 +1612,7 @@ func (c *Coordinator) poll(ctx context.Context) {
 	}
 	c.pollClosedIssues(ctx)
 	c.checkWaits(ctx)
+	c.openDeskFixes(ctx)
 }
 
 // closeMerged records the merge, closes the issue and posts the Merged message (plus any
@@ -1638,6 +1648,7 @@ func (c *Coordinator) closeMerged(ctx context.Context, r *Request, last time.Tim
 	c.routingHandoff(ctx, r)
 	c.openFollowUps(ctx, r)
 	c.startCheck(ctx, r, len(migs) > 0)
+	c.startDeskSteps(ctx, r)
 	c.cleanFinished(r)
 }
 

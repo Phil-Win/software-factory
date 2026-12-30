@@ -326,8 +326,32 @@ func (c *Coordinator) runChecker(ctx context.Context, run runlog.AutoRun) {
 // waitLive reads repo's version address until it reports the merge (or one that contains it), or the limit
 // passes. False: ctx ended first, and nothing is recorded.
 func (c *Coordinator) waitLive(ctx context.Context, run runlog.AutoRun, repo config.Repo) (runlog.AutoLive, bool) {
+	h := c.hooks()
+	deadline := run.MergedAt.Add(c.cfg.AutoChecks.LiveWait())
+	for {
+		v, done := c.liveOnce(ctx, repo, run.Merges[repo.Name], deadline)
+		if ctx.Err() != nil {
+			return v, false
+		}
+		if done {
+			return v, true
+		}
+		d := c.cfg.AutoChecks.LivePoll()
+		if left := deadline.Sub(c.now()); left < d {
+			d = left
+		}
+		select {
+		case <-ctx.Done():
+			return v, false
+		case <-h.wait(d):
+		}
+	}
+}
+
+// liveOnce reads repo's version address once. done: v is final, live or (once deadline has passed, or when it
+// can never be confirmed) unconfirmed with its reason. Not done: not confirmed yet, v.Reason says why.
+func (c *Coordinator) liveOnce(ctx context.Context, repo config.Repo, merge string, deadline time.Time) (runlog.AutoLive, bool) {
 	v := runlog.AutoLive{Repo: repo.Name, Outcome: runlog.LiveUnconfirmed}
-	merge := run.Merges[repo.Name]
 	switch {
 	case strings.TrimSpace(repo.VersionURL) == "":
 		v.Reason, v.At = "no version address", c.now()
@@ -337,47 +361,36 @@ func (c *Coordinator) waitLive(ctx context.Context, run runlog.AutoRun, repo con
 		return v, true
 	}
 	h := c.hooks()
-	deadline := run.MergedAt.Add(c.cfg.AutoChecks.LiveWait())
 	hc := autocheck.NewGuard([]config.Repo{repo}).Client(autoRequestTimeout, nil)
 	last := ""
-	for {
-		commit, err := autocheck.ReadVersion(ctx, hc, repo.VersionURL, repo.CommitField())
-		switch {
-		case ctx.Err() != nil:
-			return v, false
+	commit, err := autocheck.ReadVersion(ctx, hc, repo.VersionURL, repo.CommitField())
+	switch {
+	case ctx.Err() != nil:
+		return v, false
+	case err != nil:
+		last = firstLine(autocheck.Redact(err.Error()))
+	case strings.HasPrefix(merge, commit) || strings.HasPrefix(commit, merge):
+		v.Outcome, v.Reported, v.Reason, v.At = runlog.LiveYes, commit, "", c.now()
+		return v, true
+	default:
+		v.Reported = commit
+		st, err := h.compare(ctx, repo.Upstream, merge, commit)
+		switch st = strings.TrimSpace(st); {
 		case err != nil:
-			last = firstLine(autocheck.Redact(err.Error()))
-		case strings.HasPrefix(merge, commit) || strings.HasPrefix(commit, merge):
-			v.Outcome, v.Reported, v.Reason, v.At = runlog.LiveYes, commit, "", c.now()
+			last = "the reported version couldn't be compared with the merge"
+		case st == "identical" || st == "ahead":
+			v.Outcome, v.Reason, v.At = runlog.LiveYes, "", c.now()
 			return v, true
 		default:
-			v.Reported = commit
-			st, err := h.compare(ctx, repo.Upstream, merge, commit)
-			switch st = strings.TrimSpace(st); {
-			case err != nil:
-				last = "the reported version couldn't be compared with the merge"
-			case st == "identical" || st == "ahead":
-				v.Outcome, v.Reason, v.At = runlog.LiveYes, "", c.now()
-				return v, true
-			default:
-				last = "not live yet: it reports an older version"
-			}
-		}
-		left := deadline.Sub(c.now())
-		if left <= 0 {
-			v.Reason, v.At = last+fmt.Sprintf(", still after %d minutes", int(c.cfg.AutoChecks.LiveWait().Minutes())), c.now()
-			return v, true
-		}
-		d := c.cfg.AutoChecks.LivePoll()
-		if left < d {
-			d = left
-		}
-		select {
-		case <-ctx.Done():
-			return v, false
-		case <-h.wait(d):
+			last = "not live yet: it reports an older version"
 		}
 	}
+	v.Reason = last
+	if deadline.Sub(c.now()) <= 0 {
+		v.Reason, v.At = last+fmt.Sprintf(", still after %d minutes", int(c.cfg.AutoChecks.LiveWait().Minutes())), c.now()
+		return v, true
+	}
+	return v, false
 }
 
 // shotsDir is where screenshots are kept (never in the run log).
@@ -590,7 +603,8 @@ func (c *Coordinator) finishCheck(ctx context.Context, app *config.App, run runl
 	all, unconfirmed := c.autoResults(run.IssueRepo, run.Issue)
 	repos := runRepos(app, run)
 	p := planStepsFor(k.Steps, &autoCtx{enabled: true, repos: repos})
-	open := len(byOutcome(all, autocheck.Failed))+len(byOutcome(all, autocheck.NeedsPhil)) > 0
+	desk := c.deskParts(run.IssueRepo, run.Issue)
+	open := len(byOutcome(all, autocheck.Failed))+len(byOutcome(all, autocheck.NeedsPhil))+len(desk) > 0
 	to := runlog.CheckNotNeeded
 	if len(p.owner) > 0 || open {
 		to = runlog.CheckPending
@@ -635,7 +649,7 @@ func (c *Coordinator) finishCheck(ctx context.Context, app *config.App, run runl
 				planParts(p, k.Steps, issueURL, owner, admin, context)...)
 			c.sayIn(ctx, run.Channel, run.ThreadTS, strings.Join(parts, "\n\n"))
 		} else {
-			parts := append([]string{":mag: *Check it* (my own results are above):"}, autoParts(all)...)
+			parts := append(append([]string{":mag: *Check it* (my own results are above):"}, autoParts(all)...), desk...)
 			parts = append(parts, planParts(p, k.Steps, issueURL, owner, admin, context)...)
 			c.postChecklist(ctx, run.Channel, run.ThreadTS, parts, key)
 		}

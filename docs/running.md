@@ -636,6 +636,56 @@ factory starts and works as before; the affected checks come to the owner as `ne
 ("couldn't confirm it's live", "no view-only account", "no screenshot support"), and without `files:write`
 the results are posted without images.
 
+#### After-merging steps the factory checks (`auto_checks.desk`)
+
+With `auto_checks` on, the factory also takes the admin desk's `[read]` and `[browser]` after-merging steps
+(those naming the second step owner) when a request's last PR merges. Other accesses and follow-up lines are
+left as they are. Each step is saved once in the run log with the request's `requirements.md`, and a
+background loop works through them:
+
+- **When.** A step with no timing tag is due at the merge; `Not before <YYYY-MM-DD>:` from 00:00 that day in
+  the suite's time zone. An `After <event>:` step can't be dated: it goes to the owner at once with the question
+  "Has <event> happened, and does <step> hold?".
+- **Live first.** The step's repo (or every changed repo with a live address, when its own has none) must report
+  the merge at its version address, as for the probes above, within `live_wait_minutes` of the step's due time.
+  Otherwise the step needs the owner ("couldn't confirm it's live") and nothing is read.
+- **The reader.** Each try is two model runs (role `reader`, model `models.reader`, else `models.checker`) with
+  no tools, MCP servers, skills or settings files, in an empty folder. The first gets only the step, its
+  `Check:` line, the requirements and the changed repos' live addresses, and names up to three pages to read
+  (or a question for the owner when nothing live can show it). The factory reads them itself, GET only,
+  through the same guard and address rules as the probes. The second run gets the step, its `Check:` line,
+  the requirements and what was read, marked as data. It's never given the spec, tests, reports, PR or commit
+  text.
+- **Results.** A step passes only on a confident answer that quotes words the factory finds on the page, with
+  no text on the page aimed at the checker. When the result isn't there yet (no answer, an error status, the
+  reader says "not yet") it's tried again every `retry_hours`, counted from the due time, for `retry_days`;
+  then it needs the owner. Everything else the reader can't settle, or anything that goes wrong (sign-in with no
+  view-only account, a refused request, a reader error or usage limit, a stop mid-check), needs the owner with
+  one question. Results are never edited.
+- **Posts.** Each result goes in the request's thread with what was seen and when; the evidence (a text file)
+  and any screenshot are kept in `<data_dir>/state/desksteps/` and attached there. A needs-the-owner result
+  joins the request's check, which waits on the owner again if it wasn't. A failed step opens a fix request in
+  the repo's app channel (once, from the merge poll), which waits for the owner's approval like any request.
+  When every step passed, the thread says so.
+- **Weekly summary.** On `summary_day` at `summary_time` (once; posted on start when the factory was down then,
+  up to a day late) the counts of the previous seven days and every passed step, with three picked at random
+  and their evidence, go to `summary_channel` (the log channel by default).
+
+```yaml
+auto_checks:
+  enabled: true
+  desk:                     # optional; these are the defaults
+    retry_hours: 6
+    retry_days: 3
+    summary_channel: ""     # a channel ID; empty: the log channel
+    summary_day: monday
+    summary_time: "08:00"
+models:
+  reader: <model>           # optional: reads after-merging steps; models.checker otherwise
+```
+
+The run log gains the `desk_*` tables when the factory starts; nothing is applied by hand.
+
 ## Operating
 
 | Task | Command (on the host) |
