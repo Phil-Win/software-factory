@@ -349,3 +349,46 @@ func RenderSection(part []string) string {
 	}
 	return "## After merging\n\n" + strings.Join(lines, "\n")
 }
+
+// DeskStep is an admin desk's read or browser after-merging step, which the factory checks itself
+// (desksteps.go). What is the step's text without its access and timing tags; When is its timing tag.
+type DeskStep struct {
+	Part, Access, Who, What, Check, When string
+	Idx                                  int
+}
+
+// deskAccess are the accesses the factory checks itself.
+var deskAccess = map[string]bool{"read": true, "browser": true}
+
+// DeskStepsOf returns the read and browser steps that name the admin desk in the parts of after-merging.md
+// for repos, in order, and how many other steps and follow-up lines those parts have.
+func DeskStepsOf(text string, repos []string, admin string) (steps []DeskStep, other int) {
+	parts, err := ParseAfterMergingFile(text)
+	if err != nil {
+		return nil, 0
+	}
+	for _, repo := range repos {
+		part, ok := parts[repo]
+		if !ok {
+			continue
+		}
+		lines, fus, _ := splitFollowUps(part)
+		other += len(fus)
+		if blank(lines) {
+			continue
+		}
+		ss, _, err := ParseSection(lines)
+		if err != nil {
+			continue
+		}
+		for i, s := range ss {
+			st, _ := parseStepText(s.What)
+			if !deskAccess[st.Access] || s.Who != admin || st.Rest == "" {
+				other++
+				continue
+			}
+			steps = append(steps, DeskStep{Part: repo, Idx: i, Access: st.Access, Who: s.Who, What: st.Rest, Check: s.Check, When: st.When})
+		}
+	}
+	return steps, other
+}

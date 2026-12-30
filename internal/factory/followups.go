@@ -43,11 +43,16 @@ func (c *Coordinator) appRepoNames() []string {
 // followUpApp is the app a follow-up for repo goes to: r's own app if it has the repo, else the first
 // enabled app that does; nil when none does.
 func (c *Coordinator) followUpApp(r *Request, repo string) *config.App {
+	return c.appForRepo(r.App, repo)
+}
+
+// appForRepo is own if it's enabled and has repo, else the first enabled app that does; nil when none does.
+func (c *Coordinator) appForRepo(own *config.App, repo string) *config.App {
 	has := func(a *config.App) bool {
 		return slices.ContainsFunc(a.Repos, func(x config.Repo) bool { return x.Name == repo })
 	}
-	if r.App != nil && r.App.Enabled && has(r.App) {
-		return r.App
+	if own != nil && own.Enabled && has(own) {
+		return own
 	}
 	for i := range c.cfg.Apps {
 		if a := &c.cfg.Apps[i]; a.Enabled && has(a) {

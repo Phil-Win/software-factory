@@ -622,7 +622,7 @@ func (c *Coordinator) postMerged(ctx context.Context, channel, ts, head string, 
 		}
 		owner, admin := c.ownerNames()
 		all, _ := c.autoResults(m.IssueRepo, m.Issue)
-		parts := append(append([]string{h}, autoParts(all)...), listParts(planSteps(m.Steps), m.Steps, m.URL, owner, admin)...)
+		parts := append(append(append([]string{h}, autoParts(all)...), c.deskParts(m.IssueRepo, m.Issue)...), listParts(planSteps(m.Steps), m.Steps, m.URL, owner, admin)...)
 		c.postChecklist(ctx, channel, ts, parts, fmt.Sprintf("%s#%d", m.IssueRepo, m.Issue))
 	}
 	// Lines are packed under Slack's limit, so a long week isn't cut off.

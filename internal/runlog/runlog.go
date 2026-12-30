@@ -84,7 +84,7 @@ func Open(dataDir, suite string) (*Log, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	for _, q := range []string{schema, ledgerSchema, deskSchema, checklistSchema, routingSchema, followupsSchema, autoCheckSchema} {
+	for _, q := range []string{schema, ledgerSchema, deskSchema, checklistSchema, routingSchema, followupsSchema, autoCheckSchema, deskStepsSchema} {
 		if _, err := db.Exec(q); err != nil {
 			return nil, fmt.Errorf("runlog schema: %w", err)
 		}

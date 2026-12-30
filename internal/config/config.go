@@ -70,6 +70,78 @@ type AutoChecks struct {
 	Browser         string `yaml:"browser"`           // headless Chromium binary, for screenshots; optional
 	LiveWaitMinutes int    `yaml:"live_wait_minutes"` // how long to wait for a merge to be live; default 60
 	LivePollMinutes int    `yaml:"live_poll_minutes"` // how often to read the version addresses; default 3
+	// Desk: the admin desk's read and browser after-merging steps, which the factory checks itself.
+	Desk DeskChecks `yaml:"desk"`
+}
+
+// DeskChecks configures the checks of the admin desk's read and browser after-merging steps: how often and
+// for how long a step whose result isn't there yet is tried again, and the weekly summary.
+type DeskChecks struct {
+	RetryHours     int    `yaml:"retry_hours"`     // between tries; default 6
+	RetryDays      int    `yaml:"retry_days"`      // how long from the step's due time; default 3
+	SummaryChannel string `yaml:"summary_channel"` // channel ID for the weekly summary; default the log channel
+	SummaryDay     string `yaml:"summary_day"`     // monday..sunday; default monday
+	SummaryTime    string `yaml:"summary_time"`    // HH:MM in the suite's time zone; default 08:00
+}
+
+// Retry is retry_hours with its default.
+func (d DeskChecks) Retry() time.Duration {
+	if d.RetryHours <= 0 {
+		return 6 * time.Hour
+	}
+	return time.Duration(d.RetryHours) * time.Hour
+}
+
+// Window is retry_days with its default.
+func (d DeskChecks) Window() time.Duration {
+	if d.RetryDays <= 0 {
+		return 72 * time.Hour
+	}
+	return time.Duration(d.RetryDays) * 24 * time.Hour
+}
+
+// Days is the window in whole days, for messages.
+func (d DeskChecks) Days() int { return int(d.Window() / (24 * time.Hour)) }
+
+var weekdays = map[string]time.Weekday{"sunday": time.Sunday, "monday": time.Monday, "tuesday": time.Tuesday,
+	"wednesday": time.Wednesday, "thursday": time.Thursday, "friday": time.Friday, "saturday": time.Saturday}
+
+var channelIDRE = regexp.MustCompile(`^[A-Z0-9]{8,12}$`)
+
+// Summary is the weekly summary's day and time, with their defaults.
+func (d DeskChecks) Summary() (day time.Weekday, hour, min int) {
+	day, hour = time.Monday, 8
+	if w, ok := weekdays[strings.ToLower(strings.TrimSpace(d.SummaryDay))]; ok {
+		day = w
+	}
+	if t, err := time.Parse("15:04", strings.TrimSpace(d.SummaryTime)); err == nil {
+		hour, min = t.Hour(), t.Minute()
+	}
+	return day, hour, min
+}
+
+func (d DeskChecks) validate() []string {
+	var errs []string
+	if d.RetryHours < 0 {
+		errs = append(errs, "auto_checks: desk.retry_hours must not be negative")
+	}
+	if d.RetryDays < 0 {
+		errs = append(errs, "auto_checks: desk.retry_days must not be negative")
+	}
+	if v := strings.TrimSpace(d.SummaryDay); v != "" {
+		if _, ok := weekdays[strings.ToLower(v)]; !ok {
+			errs = append(errs, fmt.Sprintf("auto_checks: desk.summary_day %q must be a day of the week (monday … sunday)", v))
+		}
+	}
+	if v := strings.TrimSpace(d.SummaryTime); v != "" {
+		if _, err := time.Parse("15:04", v); err != nil {
+			errs = append(errs, fmt.Sprintf("auto_checks: desk.summary_time %q must be HH:MM", v))
+		}
+	}
+	if v := d.SummaryChannel; v != "" && !channelIDRE.MatchString(v) {
+		errs = append(errs, fmt.Sprintf("auto_checks: desk.summary_channel %q must be a channel ID", v))
+	}
+	return errs
 }
 
 // AutoChecksOn reports whether the suite turns on the factory's own checks.
@@ -460,6 +532,7 @@ func (c *Config) validate() error {
 		if a.LivePollMinutes < 0 {
 			errs = append(errs, "auto_checks: live_poll_minutes must not be negative")
 		}
+		errs = append(errs, a.Desk.validate()...)
 	}
 	errs = append(errs, c.validateProviders()...)
 	if c.DataAccess != nil {
