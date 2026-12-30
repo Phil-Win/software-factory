@@ -980,11 +980,11 @@ func TestCleanStepsMatchesSaveSteps(t *testing.T) {
 	r := &Request{App: &e.cfg.Apps[0], Issue: 7, Title: "Add widgets"}
 	steps := stepsJSON(`[{"owner":" Owner ","do":"Open   the page\nnow","expect":"It  works","link":"https://app.example.com/x"},
 		{"owner":"admin","do":"Do host work","expect":"ok","link":"https://elsewhere.test/x"},{"do":"","expect":"dropped"}]`)
-	want, err := cleanSteps(r.App, steps)
+	want, _, err := cleanSteps(r.App, steps)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.c.saveSteps(r, steps)
+	e.c.saveSteps(context.Background(), r, steps)
 	if got := e.check(7).Steps; got != want {
 		t.Errorf("saveSteps saved\n%s\ncleanSteps gave\n%s", got, want)
 	}

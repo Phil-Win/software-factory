@@ -1271,7 +1271,7 @@ func (c *Coordinator) verifyAndShip(ctx context.Context, r *Request, commitMsg s
 		}
 	}
 	_ = c.log.Estimate(r.App.IssueRepo, r.Issue, check.EstimateHours, check.Reasoning)
-	c.saveSteps(r, check.Steps)
+	c.saveSteps(ctx, r, check.Steps)
 	if len(routes) > 0 {
 		c.saveRouting(r, mergeRouting(routes, cleanBuilt(check.Routing)))
 	}
@@ -1330,7 +1330,9 @@ func stepsRules(app *config.App, names ...string) string {
 		"he should see, with no commands, code, API paths, file names or host names. A step for %[1]s that changes real data, "+
 		"a live listing or a price is only for when that change is the feature: then fill in `changes` and `undo`. "+
 		"Migrations, deploys and config installs are never check steps: they go under After merging. A change that only "+
-		"touches a host job or a config has no steps for %[1]s. %[4]s",
+		"touches a host job or a config has no steps for %[1]s. Leave `waits` empty unless the step can only be done later: "+
+		"then `Not before YYYY-MM-DD`, `After step N` (an earlier step in this list), `migration`, `deploy`, `scheduled job`, "+
+		"`event`, or `After <a real event, in a few words>`. %[4]s",
 		owner, admin, maxOwnerSteps, liveAddresses(app))
 }
 

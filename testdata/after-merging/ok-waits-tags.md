@@ -1,0 +1,6 @@
+- [Admin] [Required] [host] Apply the new settings file on the host so the feature turns on. Check: The status page shows version 2.
+- [Admin] [Required] [host] After step 1: Restart the service so it reads the new settings. Check: The status page shows version 2.
+- [Admin] [Optional] [host] After migration: Rebuild the search index so old items show up. Check: Can't be checked
+- [Admin] [Optional] [host] After deploy: Clear the cache so the new pages show. Check: Can't be checked
+- [Admin] [Optional] [host] After scheduled job: Check the nightly report so the numbers match. Check: Can't be checked
+- [Admin] [Optional] [read] After event: Look at the weekly summary so you know it ran. Check: Can't be checked

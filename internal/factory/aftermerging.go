@@ -28,7 +28,9 @@ import (
 // <access> is exactly one of read, browser, app, host, secret, decision. [secret] and [decision] name the
 // owner desk (the first step owner); the others name the admin desk (the second). A [decision] step holds
 // "Decide:", "Options:" and "Recommended:". The text may start with one timing tag, "Not before
-// <YYYY-MM-DD>:" or "After <event>:". A step that only confirms the change works (wording such as "see
+// <YYYY-MM-DD>:", "After step <N>:" (an earlier step in the same part), one of the kind words "After
+// migration:", "After deploy:", "After scheduled job:", "After event:", or "After <event>:" (stepwaits.go).
+// A step that only confirms the change works (wording such as "see
 // that" or "verify" before "Check:") is a check step, not an after-merging step. Work the factory can do
 // itself is a "Follow-up [<repo>]: <request>" line in a repo's part: it's never part of the PR's section,
 // and it's opened as a new request once the PRs merge (followups.go).
@@ -189,6 +191,14 @@ func checkSteps(repo string, steps []Step, owners []string) []string {
 		st, ps := parseStepText(s.What)
 		for _, p := range ps {
 			add(p)
+		}
+		if n := stepRefOf(st.When); n > 0 {
+			switch {
+			case i == 0:
+				add(fmt.Sprintf("\"After step %d\" can't be on the first step: it must name an earlier step in this part", n))
+			case n > i:
+				add(fmt.Sprintf("\"After step %d\" must name an earlier step in this part (1 to %d)", n, i))
+			}
 		}
 		if confirmOnly.MatchString(st.Rest) {
 			add("only confirms the change works: that's a check step. Move it to the request's check steps; " +

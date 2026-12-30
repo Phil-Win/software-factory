@@ -64,7 +64,8 @@ const (
   "link":{"type":"string","description":"Full address of the page, under one of the live addresses given in the prompt. Empty if there is none."},
   "test":{"type":"string","description":"For tests: the test that covers it (its name, and file if useful). Empty otherwise."},
   "changes":{"type":"string","description":"For owner: the real data, live listing or price the step changes, only when that change is the feature itself. Empty if the step only looks."},
-  "undo":{"type":"string","description":"When changes is set: how to undo it. Empty otherwise."}`
+  "undo":{"type":"string","description":"When changes is set: how to undo it. Empty otherwise."},
+  ` + waitsProp
 
 	schemaBACheck = `{"type":"object","properties":{
 "status":{"type":"string","enum":["pass","fail"]},
@@ -72,7 +73,7 @@ const (
 "estimate_hours":{"type":"number","description":"Engineering hours this change would have taken a competent engineer by hand, including requirements, spec, tests and review."},
 "estimate_reasoning":{"type":"string"},
 "check_steps":{"type":"array","description":"For pass: the steps that check it after the merge, most important first: at most 3 for the owner (the person who asked) to look at on the live app, plus host steps for the admin and what the tests already prove. Empty for fail.","items":` + checkStepItemSchema + `},
-  "required":["owner","do","expect","link","test","changes","undo"]}}},
+  "required":["owner","do","expect","link","test","changes","undo","waits"]}}},
 "required":["status","notes","estimate_hours","estimate_reasoning","check_steps"]}`
 
 	// schemaRewriteChecks is the check rewrite's output (rewrite.go): the same steps, each of which may
@@ -82,7 +83,7 @@ const (
 "check_steps":{"type":"array","description":"The rewritten steps, most important first: at most 3 for the owner (the person who asked) to look at on the live app, plus host steps for the admin and what the tests already prove.","items":` + checkStepItemSchema + `,
   "fold_into":{"type":"string","description":"For an owner step whose page a later request listed in the prompt replaced or changed: that request's key (owner/repo#n), so the page is checked once, there. Empty otherwise."},
   "fold_page":{"type":"string","description":"When fold_into is set: the page, in a few words. Empty otherwise."}},
-  "required":["owner","do","expect","link","test","changes","undo","fold_into","fold_page"]}}},
+  "required":["owner","do","expect","link","test","changes","undo","waits","fold_into","fold_page"]}}},
 "required":["notes","check_steps"]}`
 
 	schemaEngineer = `{"type":"object","properties":{
@@ -144,6 +145,9 @@ type testerOut struct {
 	Commands []TestCommand `json:"test_commands"`
 }
 
+// waitsProp is a check step's optional waits-for tag (stepwaits.go): the last property of checkStepItemSchema.
+const waitsProp = `"waits":{"type":"string","description":"Usually empty. When the step can only be done later: Not before YYYY-MM-DD, After step N (an earlier step in this list), migration, deploy, scheduled job, event, or After <a real event, in a few words>."}`
+
 // probeSchema is a factory step's probe (autocheck.Probe): every field required, empty when not used.
 const probeSchema = `"probe":{"type":"object","description":"For factory: what the factory checks itself. For any other owner: every field empty, 0 or false.","properties":{
     "kind":{"type":"string","description":"page: a page or API path answers with a status, optionally showing text. value: a JSON field (or a figure on a page next to a label) equals, is within a range, or exists. screenshot: the page looks as expect says, judged from a screenshot. Empty for other owners."},
@@ -165,8 +169,7 @@ func withAutoSteps(schema string) string {
 	r := strings.NewReplacer(
 		`"enum":["owner","admin","tests"],"description":"Who does it.`, `"enum":["owner","admin","tests","factory"],"description":"Who does it.`,
 		`tests: an automated test already proves it."`, `tests: an automated test already proves it. factory: the factory checks it itself after the merge, read-only (fill in probe)."`,
-		`"undo":{"type":"string","description":"When changes is set: how to undo it. Empty otherwise."}},`,
-		`"undo":{"type":"string","description":"When changes is set: how to undo it. Empty otherwise."},`+"\n  "+probeSchema+`},`,
+		waitsProp+`},`, waitsProp+`,`+"\n  "+probeSchema+`},`,
 		`"required":["owner","do","expect","link","test","changes","undo"`, `"required":["owner","do","expect","link","test","changes","undo","probe"`)
 	return r.Replace(schema)
 }

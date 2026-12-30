@@ -1,6 +1,7 @@
 package factory
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -78,7 +79,7 @@ func TestPlanSteps(t *testing.T) {
 func TestSaveStepsKeepsOwners(t *testing.T) {
 	e := newFlow(t, nil, checkRun(nil))
 	r := &Request{App: &e.cfg.Apps[0], Issue: 7}
-	e.c.saveSteps(r, stepsJSON(`[{"owner":"Admin","do":"Run x","expect":"ok"},{"do":"Open the page","expect":"ok"},
+	e.c.saveSteps(context.Background(), r, stepsJSON(`[{"owner":"Admin","do":"Run x","expect":"ok"},{"do":"Open the page","expect":"ok"},
 		{"owner":"tests","do":"Sorts","expect":"sorted","test":"TestSort"},{"owner":"owner","do":"Change it","expect":"ok","changes":"The price","undo":"Set it back"}]`))
 	k := e.check(7)
 	for _, want := range []string{`"owner":"admin"`, `{"owner":"","do":"Open the page"`, `"test":"TestSort"`, `"changes":"The price","undo":"Set it back"`} {

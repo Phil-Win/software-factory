@@ -136,7 +136,7 @@ func newAutoFixture(t *testing.T, on bool, version bool, steps ...map[string]any
 	r := &Request{App: &cfg.Apps[0], Issue: 7, IssueURL: "https://github.com/o/web/issues/7", Title: "T", Channel: "C1",
 		ThreadTS: "100.1", PRs: []string{"https://github.com/o/web/pull/3"}}
 	b, _ := json.Marshal(steps)
-	text, err := cleanSteps(r.App, mustSteps(t, string(b)))
+	text, _, err := cleanSteps(r.App, mustSteps(t, string(b)))
 	if err != nil {
 		t.Fatal(err)
 	}

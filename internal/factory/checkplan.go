@@ -154,6 +154,7 @@ type shownStep struct {
 	Link    string `json:"link,omitempty"`
 	Changes string `json:"changes,omitempty"`
 	Undo    string `json:"undo,omitempty"`
+	Waits   string `json:"waits,omitempty"` // the step's waits-for tag (stepwaits.go)
 }
 
 // ownerStepsJSON is the steps the owner is shown, as JSON, by the same rules as the Slack check: none → [],
@@ -175,7 +176,7 @@ func ownerStepsJSONFor(stored string, ac *autoCtx) string {
 	}
 	out := []shownStep{}
 	for _, s := range steps {
-		out = append(out, shownStep{Do: s.Do, Expect: s.Expect, Link: s.Link, Changes: s.Changes, Undo: s.Undo})
+		out = append(out, shownStep{Do: s.Do, Expect: s.Expect, Link: s.Link, Changes: s.Changes, Undo: s.Undo, Waits: s.Waits})
 	}
 	b, err := json.Marshal(out)
 	if err != nil {
