@@ -430,7 +430,10 @@ func (c *Coordinator) proposeRewrite(ctx context.Context, m runlog.MergedRequest
 		}
 		steps = append(steps, s.checkStep)
 	}
-	text, err := cleanSteps(app, steps)
+	text, probs, err := cleanSteps(app, steps)
+	if len(probs) > 0 {
+		log.Printf("check rewrite: %s", strings.Join(probs, "; "))
+	}
 	if err != nil {
 		return nil, "the run's steps couldn't be saved: " + firstLine(err.Error()), nil
 	}

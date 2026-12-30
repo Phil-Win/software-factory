@@ -66,8 +66,13 @@ per repo you changed, each either the single line `Nothing to do.` or one line p
   a `[decision]`.
 - A `[decision]` step says what to decide, the options and a recommendation:
   `Decide: <what>. Options: <a>, <b>. Recommended: <which, and why>.`
-- Timing, optional: start the text (after the access) with `Not before <YYYY-MM-DD>:` or `After <event>:`, never
-  both. The step isn't due until then.
+- Timing, optional: start the text (after the access) with one waits-for tag, never two. The step isn't due until
+  then:
+  - `Not before <YYYY-MM-DD>:` a date;
+  - `After step <N>:` an earlier step in the same part (N from 1, before this step);
+  - `After migration:` or `After deploy:` the change's migration being applied, or the change being live;
+  - `After scheduled job:` a scheduled job having run;
+  - `After event:` or `After <event>:` a real event, said in a few words for the second.
 - Work the factory can do itself (a change in a repo) is never a step. Write it in a repo's part as
   `Follow-up [<repo>]: <request text that stands on its own>`, with a repo from "Repos for Follow-up lines". It's
   left out of the PR's section and opened as a new request once the PRs merge; it waits for the owner's approval

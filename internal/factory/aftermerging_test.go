@@ -196,3 +196,52 @@ func TestRenderSection(t *testing.T) {
 		t.Fatalf("constants: %q %q", AfterMergingMarker, AfterMergingFile)
 	}
 }
+
+// Ready / Not ready tags, R4: the new timing forms, and "After step N" must point at an earlier step.
+func TestCheckAfterMergingWaitsTags(t *testing.T) {
+	line := func(who, text string) string {
+		return "- [" + who + "] [Required] [host] " + text + " Check: Look at it.\n"
+	}
+	for _, tc := range []struct {
+		name, text, want string // want: substring of the one problem, "" for none
+	}{
+		{"after step 1 on step 2", line("Admin", "Run it.") + line("Admin", "After step 1: Then this so it works."), ""},
+		{"after step 2 on step 2", line("Admin", "Run it.") + line("Admin", "After step 2: Then this so it works."), "earlier step"},
+		{"after step 1 on step 1", line("Admin", "After step 1: Run it so it works."), "first step"},
+		{"after step 5 on step 2", line("Admin", "Run it.") + line("Admin", "After step 5: Then this so it works."), "earlier step"},
+		{"after migration", line("Admin", "After migration: Run it so it works."), ""},
+		{"after deploy", line("Admin", "After deploy: Run it so it works."), ""},
+		{"after scheduled job", line("Admin", "After scheduled job: Run it so it works."), ""},
+		{"after event", line("Admin", "After event: Run it so it works."), ""},
+		{"bad date is still refused", line("Admin", "Not before 2027-13-01: Run it so it works."), "valid date"},
+		{"no tag is fine", line("Admin", "Run it so it works."), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := CheckAfterMerging("## web\n"+tc.text, []string{"web"}, nil, []string{"web"})
+			if tc.want == "" && len(got) != 0 {
+				t.Fatalf("want no problems, got %v", got)
+			}
+			if tc.want != "" && !strings.Contains(strings.Join(got, "\n"), tc.want) {
+				t.Fatalf("want a problem with %q, got %v", tc.want, got)
+			}
+		})
+	}
+}
+
+// Ready / Not ready tags, R4: an old section with no waits tag is read as before, and the shared tag sample
+// keeps each tag in the step's text.
+func TestWaitsTagsSample(t *testing.T) {
+	steps, nothing, err := ParseSection(amLines(t, "ok-waits-tags.md"))
+	if err != nil || nothing || len(steps) < 4 {
+		t.Fatalf("steps=%v nothing=%v err=%v", steps, nothing, err)
+	}
+	all := ""
+	for _, s := range steps {
+		all += s.What + "\n"
+	}
+	for _, want := range []string{"After step 1:", "After migration:", "After deploy:", "After scheduled job:", "After event:"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("the sample should hold %q: %s", want, all)
+		}
+	}
+}

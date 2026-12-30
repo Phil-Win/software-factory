@@ -352,7 +352,13 @@ every tool reading merged PRs) stays the same, and old PRs still parse:
   or `[decision]`. `[secret]` and `[decision]` steps name the first `step_owners` name (the owner desk); the others
   name the second (the admin desk). Other names are refused.
 - A `[decision]` step holds `Decide:`, `Options:` and `Recommended:`.
-- A step may start (after the access) with one `Not before <YYYY-MM-DD>:` or `After <event>:`.
+- A step may start (after the access) with one waits-for tag: `Not before <YYYY-MM-DD>:`, `After step <N>:` (an
+  earlier step in the same part; a later one, or one on the first step, is refused), the kind words
+  `After migration:`, `After deploy:`, `After scheduled job:` and `After event:`, or `After <event>:`. A dashboard
+  reading merged PRs can tag each step ready or not from it.
+- Check steps carry the same tag in their `waits` field (a bare `migration`, `deploy`, `scheduled job` or `event`
+  is accepted). The factory stores it with the steps (`owner_steps` included) and shows it in the Slack check; a bad
+  one is left out and the thread says why, and the steps are still saved.
 - A step that only confirms the change works (wording such as "open the page", "see that", "confirm", "verify",
   "check that", "make sure" before `Check:`) is refused: it belongs in the check steps.
 - `Follow-up [<repo>]: <request>` lines in a part name work the factory can do itself, in one of the enabled apps'
@@ -644,7 +650,8 @@ left as they are. Each step is saved once in the run log with the request's `req
 background loop works through them:
 
 - **When.** A step with no timing tag is due at the merge; `Not before <YYYY-MM-DD>:` from 00:00 that day in
-  the suite's time zone. An `After <event>:` step can't be dated: it goes to the owner at once with the question
+  the suite's time zone. Any `After …:` step (`After step <N>:` and the kind words
+  included) can't be dated: it goes to the owner at once with the question
   "Has <event> happened, and does <step> hold?".
 - **Live first.** The step's repo (or every changed repo with a live address, when its own has none) must report
   the merge at its version address, as for the probes above, within `live_wait_minutes` of the step's due time.

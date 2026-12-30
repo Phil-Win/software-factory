@@ -73,5 +73,17 @@
     "check": ""
    }
   ]
+ },
+ "ok-waits-tags.md": {
+  "strict": "ok",
+  "nothing": false,
+  "steps": [
+   {"who": "Admin", "need": "Required", "what": "[host] Apply the new settings file on the host so the feature turns on.", "check": "The status page shows version 2."},
+   {"who": "Admin", "need": "Required", "what": "[host] After step 1: Restart the service so it reads the new settings.", "check": "The status page shows version 2."},
+   {"who": "Admin", "need": "Optional", "what": "[host] After migration: Rebuild the search index so old items show up.", "check": ""},
+   {"who": "Admin", "need": "Optional", "what": "[host] After deploy: Clear the cache so the new pages show.", "check": ""},
+   {"who": "Admin", "need": "Optional", "what": "[host] After scheduled job: Check the nightly report so the numbers match.", "check": ""},
+   {"who": "Admin", "need": "Optional", "what": "[read] After event: Look at the weekly summary so you know it ran.", "check": ""}
+  ]
  }
 }

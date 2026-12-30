@@ -39,6 +39,8 @@ type checkStep struct {
 	Test    string  `json:"test,omitempty"`    // the test that covers a stepTests step
 	Changes string  `json:"changes,omitempty"` // the real data an owner step changes (only when that's the feature)
 	Undo    string  `json:"undo,omitempty"`    // how to undo Changes
+	// Waits is the step's optional waits-for tag in its canonical form (stepwaits.go), "" for none.
+	Waits string `json:"waits,omitempty"`
 	// Probe is what a stepFactory step asks the factory to check itself (auto_checks); nil otherwise.
 	Probe *autocheck.Probe `json:"probe,omitempty"`
 }
@@ -98,11 +100,15 @@ func liveLink(app *config.App, link string) string {
 }
 
 // saveSteps keeps the steps from a passed final check until the request merges.
-func (c *Coordinator) saveSteps(r *Request, steps []checkStep) {
-	text, err := cleanSteps(r.App, steps)
+func (c *Coordinator) saveSteps(ctx context.Context, r *Request, steps []checkStep) {
+	text, probs, err := cleanSteps(r.App, steps)
 	if err != nil {
 		log.Printf("%s: steps: %v", r.Key(), err)
 		return
+	}
+	if len(probs) > 0 {
+		log.Printf("%s: steps: %s", r.Key(), strings.Join(probs, "; "))
+		c.say(ctx, r, "", ":warning: "+slackEscape.Replace(strings.Join(probs, " ")))
 	}
 	// Until the merge says which repos changed, every app repo counts as changed (startCheck works the
 	// owner steps out again then).
@@ -114,9 +120,11 @@ func (c *Coordinator) saveSteps(r *Request, steps []checkStep) {
 // cleanSteps is steps as they're saved: one line each, links only under the app's live addresses, at
 // most maxSteps, as JSON ("" for none, which replaces the steps of an earlier version of the change).
 // Every step gets an owner ("" when it gave none), so it's never taken for one saved before owners
-// existed.
-func cleanSteps(app *config.App, steps []checkStep) (string, error) {
+// existed. A step's waits-for tag is normalised (parseWaits); a bad one is left out, with one problem
+// per step in the order written.
+func cleanSteps(app *config.App, steps []checkStep) (string, []string, error) {
 	var out []checkStep
+	var probs []string
 	for _, s := range steps {
 		s.Do, s.Expect = oneLine(s.Do, maxStepText), oneLine(s.Expect, maxStepText)
 		if s.Do == "" {
@@ -129,6 +137,12 @@ func cleanSteps(app *config.App, steps []checkStep) (string, error) {
 		s.Owner = &owner
 		s.Test, s.Changes, s.Undo = oneLine(s.Test, maxStepText), oneLine(s.Changes, maxStepText), oneLine(s.Undo, maxStepText)
 		s.Link = liveLink(app, s.Link)
+		if w, err := parseWaits(s.Waits); err != nil {
+			probs = append(probs, fmt.Sprintf("Check step %d's waits-for tag %q was left out: %v.", len(out)+1, oneLine(s.Waits, 80), err))
+			s.Waits = ""
+		} else {
+			s.Waits = w
+		}
 		if s.Probe != nil {
 			if owner == stepFactory {
 				p := autocheck.Clean(*s.Probe)
@@ -142,10 +156,10 @@ func cleanSteps(app *config.App, steps []checkStep) (string, error) {
 		}
 	}
 	if len(out) == 0 {
-		return "", nil
+		return "", probs, nil
 	}
 	b, err := json.Marshal(out)
-	return string(b), err
+	return string(b), probs, err
 }
 
 func oneLine(s string, max int) string {
@@ -177,6 +191,9 @@ func stepParts(stored, issueURL string) []string {
 		}
 		if s.Expect != "" {
 			p += "\n_You should see:_ " + slackEscape.Replace(s.Expect)
+		}
+		if s.Waits != "" {
+			p += "\n_Waits:_ " + slackEscape.Replace(s.Waits)
 		}
 		out = append(out, p)
 	}
