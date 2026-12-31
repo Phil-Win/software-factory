@@ -410,7 +410,9 @@ every tool reading merged PRs) stays the same, and old PRs still parse:
 - Each step names one access right after `[Required|Optional]`: `[read]`, `[browser]`, `[app]`, `[host]`, `[secret]`
   or `[decision]`. `[secret]` and `[decision]` steps name the first `step_owners` name (the owner desk); the others
   name the second (the admin desk). Other names are refused.
-- A `[decision]` step holds `Decide:`, `Options:` and `Recommended:`.
+- A `[decision]` step holds `Decide:`, `Options:` and `Recommended:`, and may end with an optional `Read:` part: one
+  or more GitHub or Slack https links, separated by spaces or commas (anything else after `Read:` is refused), e.g.
+  `Decide: keep the old export. Options: keep it, drop it. Recommended: drop it, nobody uses it. Read: https://github.com/example/app/pull/12`.
 - A step may start (after the access) with one waits-for tag: `Not before <YYYY-MM-DD>:`, `After step <N>:` (an
   earlier step in the same part; a later one, or one on the first step, is refused), the kind words
   `After migration:`, `After deploy:`, `After scheduled job:` and `After event:`, or `After <event>:`. A dashboard
