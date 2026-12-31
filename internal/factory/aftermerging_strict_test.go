@@ -1,6 +1,7 @@
 package factory
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -181,5 +182,69 @@ func TestLenientReaderStillAcceptsOldAndTaggedLines(t *testing.T) { // R15
 	})
 	if err != nil || len(steps) != 2 || steps[1].What != "[app] Press the button so it starts." || steps[1].Check != "" {
 		t.Fatalf("steps=%+v err=%v", steps, err)
+	}
+}
+
+// An optional "Read:" part at the end of a [decision] step: GitHub or Slack https links only (R18).
+func TestStrictDecisionReadPart(t *testing.T) { // R18
+	const base = "- [Owner] [Optional] [decision] Decide: the plan. Options: a, b. Recommended: a, it is simpler. "
+	ok := []string{
+		"", // no Read: stays valid
+		"Read: https://github.com/o/r/pull/1 ",
+		"Read: https://github.com/o/r/pull/1. ",
+		"Read: https://team.slack.com/archives/C1/p1 ",
+		"Read: https://github.com/o/r/pull/1, https://team.slack.com/archives/C1/p1 ",
+		"Read: https://github.com/o/r/pull/1 https://github.com/o/r/issues/2 ",
+		"Read: https://github.com/o/r/pull/1,https://github.com/o/r/issues/2. ",
+		"Read: https://Team-2.Slack.com/archives/C1/p1 ",
+	}
+	for _, read := range ok {
+		if got := strict(nil, base+read+"Check: Can't be checked"); got != "" {
+			t.Errorf("R18: %q should pass, got %q", read, got)
+		}
+	}
+	bad := map[string]string{
+		"other host":     "Read: https://example.com/x ",
+		"http":           "Read: http://github.com/o/r ",
+		"empty":          "Read: ",
+		"user info":      "Read: https://user:pw@github.com/o/r ",
+		"prose":          "Read: see the PR ",
+		"lookalike host": "Read: https://github.com.evil.example/o/r ",
+		"one bad of two": "Read: https://github.com/o/r/pull/1 https://example.com/x ",
+		"bare slack":     "Read: https://slack.com/archives/C1 ",
+	}
+	for name, read := range bad {
+		got := strict(nil, base+read+"Check: Can't be checked")
+		if got == "" || !strings.Contains(got, "Read:") {
+			t.Errorf("R18 %s: want a problem naming Read:, got %q", name, got)
+		}
+	}
+	if got := strict(nil, "- [Admin] [Required] [host] Apply the file so it works. Read: https://example.com/x Check: It shows."); got != "" {
+		t.Errorf("R18: Read: on a [host] step isn't checked, got %q", got)
+	}
+	// Read: sits inside what, before Check:, so the line still parses the same way.
+	steps, _, err := ParseSection([]string{base + "Read: https://github.com/o/r/pull/1. Check: Can't be checked"})
+	if err != nil || len(steps) != 1 || !strings.HasSuffix(steps[0].What, "Read: https://github.com/o/r/pull/1.") || steps[0].Check != "" {
+		t.Errorf("R18: Read: should stay in what: %+v %v", steps, err)
+	}
+}
+
+func TestStrictDecisionReadReportedWithOtherProblems(t *testing.T) { // R18, R14
+	got := strict(nil, "- [Owner] [Optional] [decision] Decide: the plan. Options: a, b. Read: https://example.com/x Check: Can't be checked")
+	if !strings.Contains(got, "Recommended:") || !strings.Contains(got, "Read:") {
+		t.Errorf("both problems should be reported at once: %q", got)
+	}
+}
+
+func TestEngineerRoleAndRunningDocsMentionTheReadPart(t *testing.T) { // R20
+	// Role files hold no URL at all (TestRolePromptsLiveData), so only running.md carries the example link.
+	for f, example := range map[string]string{"../../roles/engineer.md": "Read: <", "../../docs/running.md": "https://github.com/example/app/pull/12"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), "Read:") || !strings.Contains(string(b), example) {
+			t.Errorf("R20: %s should describe the optional Read: part with an example (%q)", f, example)
+		}
 	}
 }

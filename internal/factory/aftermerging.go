@@ -2,6 +2,7 @@ package factory
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -27,7 +28,8 @@ import (
 //
 // <access> is exactly one of read, browser, app, host, secret, decision. [secret] and [decision] name the
 // owner desk (the first step owner); the others name the admin desk (the second). A [decision] step holds
-// "Decide:", "Options:" and "Recommended:". The text may start with one timing tag, "Not before
+// "Decide:", "Options:" and "Recommended:", and may end with "Read: <link> [<link> …]": one or more https
+// links to GitHub or Slack, separated by spaces or commas (readLinks). The text may start with one timing tag, "Not before
 // <YYYY-MM-DD>:", "After step <N>:" (an earlier step in the same part), one of the kind words "After
 // migration:", "After deploy:", "After scheduled job:", "After event:", or "After <event>:" (stepwaits.go).
 // A step that only confirms the change works (wording such as "see
@@ -59,6 +61,8 @@ var (
 		"Options:":     regexp.MustCompile(`\bOptions:\s*\S`),
 		"Recommended:": regexp.MustCompile(`\bRecommended:\s*\S`),
 	}
+	readPart  = regexp.MustCompile(`\bRead:(.*)$`)
+	slackHost = regexp.MustCompile(`(?i)^[a-z0-9-]+\.slack\.com$`)
 )
 
 // accesses are the access tags a step may name, in the order messages list them.
@@ -223,7 +227,41 @@ func checkSteps(repo string, steps []Step, owners []string) []string {
 			if len(missing) > 0 {
 				add("is a [decision] step: it needs Decide:, Options: and Recommended:; missing: " + strings.Join(missing, ", "))
 			}
+			if m := readPart.FindStringSubmatch(st.Rest); m != nil {
+				for _, p := range readLinks(m[1]) {
+					add(p)
+				}
+			}
 		}
+	}
+	return probs
+}
+
+// readLinks checks the text after a [decision] step's "Read:": one or more https links to GitHub or
+// Slack, separated by spaces or commas (a trailing ".", ";" or ")" is trimmed). It returns a problem
+// per part that isn't such a link, or one when there's no link at all.
+func readLinks(text string) []string {
+	parts := strings.FieldsFunc(text, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
+	var probs []string
+	n := 0
+	for _, p := range parts {
+		p = strings.TrimRight(p, ".;)")
+		if p == "" {
+			continue
+		}
+		n++
+		u, err := url.Parse(p)
+		host := ""
+		if err == nil {
+			host = strings.ToLower(u.Hostname())
+		}
+		if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil || u.Port() != "" ||
+			(host != "github.com" && !slackHost.MatchString(host)) {
+			probs = append(probs, fmt.Sprintf("Read: %q isn't a GitHub or Slack https link", shorten(p)))
+		}
+	}
+	if n == 0 {
+		probs = append(probs, "Read: has no link: list one or more GitHub or Slack https links, or leave Read: out")
 	}
 	return probs
 }

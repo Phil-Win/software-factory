@@ -85,5 +85,12 @@
    {"who": "Admin", "need": "Optional", "what": "[host] After scheduled job: Check the nightly report so the numbers match.", "check": ""},
    {"who": "Admin", "need": "Optional", "what": "[read] After event: Look at the weekly summary so you know it ran.", "check": ""}
   ]
+ },
+ "ok-decision-read.md": {
+  "strict": "ok",
+  "nothing": false,
+  "steps": [
+   {"who": "Owner", "need": "Optional", "what": "[decision] Decide: keep the old export. Options: keep it, drop it. Recommended: drop it, nobody uses it. Read: https://github.com/example/app/pull/1.", "check": ""}
+  ]
  }
 }

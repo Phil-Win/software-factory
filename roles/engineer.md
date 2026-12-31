@@ -65,7 +65,9 @@ per repo you changed, each either the single line `Nothing to do.` or one line p
   name the admin desk. Both names are listed under "This request". A step that needs facts only the owner knows is
   a `[decision]`.
 - A `[decision]` step says what to decide, the options and a recommendation:
-  `Decide: <what>. Options: <a>, <b>. Recommended: <which, and why>.`
+  `Decide: <what>. Options: <a>, <b>. Recommended: <which, and why>.` It may end with an optional `Read:` part: one or
+  more GitHub or Slack links (secure ones only) to read before deciding, separated by spaces or commas, e.g.
+  `Decide: keep the old export. Options: keep it, drop it. Recommended: drop it, nobody uses it. Read: <link to the PR>`.
 - Timing, optional: start the text (after the access) with one waits-for tag, never two. The step isn't due until
   then:
   - `Not before <YYYY-MM-DD>:` a date;
